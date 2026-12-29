@@ -4,10 +4,10 @@ Make **EVE-NG Community Edition** easier and faster to use — **plug cables whi
 
 No router images are modified. Everything is backed up automatically. You can uninstall and go back to stock EVE-NG in 5 seconds.
 
-<!-- Once you add a GIF and screenshot into docs/, remove these comment tags:
-![Demo of anon-eve-studio](docs/demo.gif)
-![Topology with IP and Loopback labels](docs/screenshot.png)
--->
+<!-- Hero demo GIF + HD video walkthrough -->
+![anon-eve-studio walkthrough](docs/demo.gif)
+
+Watch the smooth HD walkthrough video: **[docs/demo.mp4](docs/demo.mp4)**
 
 ---
 
@@ -41,6 +41,31 @@ No router images are modified. Everything is backed up automatically. You can un
      - `configs/*.cfg` (exported startup configs or generated IP configs)
    - Or **push directly to GitHub** from your browser (and auto-update `labs-index.json` for a website lab gallery).
    - Also gives you copy-paste **`<iframe>` embed code** for blogs, WordPress, or personal websites.
+
+---
+
+## Screenshots
+
+### Clean Arranged Topology (Dark Subnet Pills, Green Port Badges & Loopbacks)
+![Clean EVE-NG Topology with IP Labels](docs/topology.png)
+
+### Click Any Cable — Draggable Quick IP Box & Position Slider
+![Draggable Quick IP Box](docs/quick-ip-box.png)
+
+### IP & Subnet Planner (All Links Ordered Smaller → Bigger)
+![IP and Subnet Planner Links Tab](docs/ip-planner-links.png)
+
+### Structured Loopbacks per Device (`3x /24` & `/32` Router-ID)
+![Device Loopbacks Tab](docs/ip-planner-loopbacks.png)
+
+### Auto-IP Schemes & Live Font Size Controls (`A−` / `A+`)
+![Auto-IP and Display Controls](docs/ip-planner-auto.png)
+
+### Ready-to-Paste Multi-Vendor CLI Config Generator
+![CLI Config Generator Tab](docs/ip-planner-cli.png)
+
+### One-Click GitHub & Website Publisher (Live Vector SVG Preview)
+![Publish Lab to GitHub and Website Modal](docs/publish-modal.png)
 
 ---
 
