@@ -1,0 +1,99 @@
+--- a/html/themes/default/js/functions.js
++++ b/html/themes/default/js/functions.js
+@@ -2638,9 +2638,14 @@
+ 
+ // Node interfaces
+ function printFormNodeInterfaces(values) {
+-    var disabled = values['node_status'] == 2 ? ' disabled="disabled" ' : "";
++    var isNodeRunning = parseInt(values['node_status'], 10) == 2;
++    var disabled = "";
++    var serialDisabled = isNodeRunning ? ' disabled="disabled" ' : "";
+     $.when(getLabLinks()).done(function (links) {
+         var html = '<form id="form-node-connect" class="form-horizontal">';
++        if (isNodeRunning) {
++            html += '<div class="alert alert-success" style="padding:8px 12px;margin-bottom:12px;"><i class="glyphicon glyphicon-flash"></i> <strong>Live Hot-Link enabled:</strong> Ethernet changes apply immediately while the node is running. Stop the node to change Serial links.</div>';
++        }
+         html += '<input name="node_id" value="' + values['node_id'] + '" type="hidden"/>';
+         if (values['sort'] == 'iol') {
+             // IOL nodes need to reorder interfaces
+@@ -2676,7 +2681,7 @@
+             $.each(values['serial'], function (interfc_id, interfc) {
+                 var x = interfc_id % 16;
+                 var y = (interfc_id - x) / 16;
+-                iol_interfc[4 * x + y] = '<div class="form-group"><label class="col-md-3 control-label">' + interfc['name'] + '</label><div class="col-md-5"><select ' + disabled + ' class="selectpicker form-control" name="interfc[' + interfc_id + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
++                iol_interfc[4 * x + y] = '<div class="form-group"><label class="col-md-3 control-label">' + interfc['name'] + '</label><div class="col-md-5"><select ' + serialDisabled + ' class="selectpicker form-control" name="interfc[' + interfc_id + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
+                 $.each(links['serial'], function (node_id, serial_link) {
+                     if (values['node_id'] != node_id) {
+                         $.each(serial_link, function (link_id, link) {
+@@ -2692,7 +2697,7 @@
+             });
+         } else {
+             $.each(values['serial'], function (interfc_id, interfc) {
+-                html += '<div class="form-group"><label class="col-md-3 control-label">' + interfc['name'] + '</label><div class="col-md-5"><select ' + disabled + ' class="selectpicker form-control" name="interfc[' + interfc_id + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
++                html += '<div class="form-group"><label class="col-md-3 control-label">' + interfc['name'] + '</label><div class="col-md-5"><select ' + serialDisabled + ' class="selectpicker form-control" name="interfc[' + interfc_id + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
+                 $.each(links['serial'], function (node_id, serial_link) {
+                     if (values['node_id'] != node_id) {
+                         $.each(serial_link, function (link_id, link) {
+@@ -3404,6 +3409,7 @@
+                             paintStyle: {strokeWidth: 2, stroke: '#0066aa'},
+                             overlays: [src_label, dst_label]
+                         });
++                        tmp_conn._eveLink = link;
+                         if (destination.substr(0, 7) == 'network') {
+                               $.when( getNodeInterfaces(source.replace('node',''))).done( function ( ifaces ) {
+                                   for ( ikey in ifaces['ethernet'] ) {
+@@ -3433,6 +3439,7 @@
+                             paintStyle: {strokeWidth: 2, stroke: "#ffcc00"},
+                             overlays: [src_label, dst_label]
+                         });
++                        tmp_conn._eveLink = link;
+                         $.when( getNodeInterfaces(source.replace('node',''))).done( function ( ifaces ) {
+                              for ( ikey in ifaces['serial'] ) {
+                                     if ( ifaces['serial'][ikey]['name'] == source_label ) {
+@@ -3477,6 +3484,7 @@
+                 lab_topology.bind("contextmenu", function (info) {
+                        connContextMenu (info);
+                 });
++                $(document).trigger('eve:topologyRendered', [{ nodes: nodes, networks: networks, topology: topology, labinfo: labinfo }]);
+            });
+         }).fail(function () {
+             logger(1, "DEBUG: not all images of networks or nodes loaded");
+@@ -4017,6 +4025,8 @@
+          $('#lab-sidebar ul').append('<li class="plus-minus-slider"><i class="fa fa-minus"></i><div class="col-md-2 glyphicon glyphicon-zoom-in sidemenu-zoom"></div><div id="zoomslide" class="col-md-5"></div><div class="col-md-5"></div><i class="fa fa-plus"></i><br></li>');
+          $('#zoomslide').slider({value:100,min:10,max:200,step:10,slide:zoomlab});
+          //$('#lab-sidebar ul').append('<li><a class="action-freeselect" href="javascript:void(0)" title="' + MESSAGES[151] + '"><i class="glyphicon glyphicon-check"></i></a></li>');
++         $('#lab-sidebar ul').append('<li><a class="action-eve-ipplanner" href="javascript:void(0)" title="IP Planner"><i class="glyphicon glyphicon-globe"></i></a></li>');
++         $('#lab-sidebar ul').append('<li><a class="action-eve-publish" href="javascript:void(0)" title="Publish / GitHub"><i class="glyphicon glyphicon-cloud-upload"></i></a></li>');
+          $('#lab-sidebar ul').append('<li><a class="action-status" href="javascript:void(0)" title="' + MESSAGES[13] + '"><i class="glyphicon glyphicon-info-sign"></i></a></li>');
+          $('#lab-sidebar ul').append('<li><a class="action-labbodyget" href="javascript:void(0)" title="' + MESSAGES[64] + '"><i class="glyphicon glyphicon-list-alt"></i></a></li>');
+          $('#lab-sidebar ul').append('<li><a class="action-lock-lab" href="javascript:void(0)" title="' + MESSAGES[166] + '"><i class="glyphicon glyphicon-ok-circle"></i></a></li>');
+@@ -5227,9 +5237,10 @@
+                        linktargetdata['interfaces'] = tmp_interfaces
+                   }
+                   if ( linktargetdata['selectedif'] == '' ) linktargetdata['selectedif'] = 0 ;
+-                  if ( linksourcedata['status'] == 2 || linktargetdata['status'] == 2 ) { lab_topology.detach( info.connection ) ; return }
++                  var isHotLink = ( linksourcedata['status'] == 2 || linktargetdata['status'] == 2 );
+                   window.tmpconn = info.connection
+                   html = '<form id="addConn" class="addConn-form">' +
++                           (isHotLink ? '<div class="alert alert-success" style="padding:7px 12px;margin-bottom:12px;"><i class="glyphicon glyphicon-flash"></i> <strong>Live Hot-Link:</strong> One or both nodes are running. Ethernet links connect immediately without rebooting (Serial requires stopped nodes).</div>' : '') +
+                            '<input type="hidden" name="addConn[srcNodeId]" value="'+linksourcedata['id']+'">' +
+                            '<input type="hidden" name="addConn[dstNodeId]" value="'+linktargetdata['id']+'">' +
+                            '<input type="hidden" name="addConn[srcNodeType]" value="'+linksourcetype+'">' +
+@@ -5294,7 +5305,7 @@
+                                             for ( key in ordered_name ) {
+                                                 okey = reversetab[ordered_name[key]] ;
+                                                 if ( linksourcedata['interfaces'][okey]['type'] == 'serial' ) {
+-                                                    html += '<option value="' + okey + ',serial' +'" '+ ((linksourcedata['interfaces'][okey]['remote_id'] != 0) ? 'disabled="true"' : '' )  +'>' + linksourcedata['interfaces'][okey]['name']
++                                                    html += '<option value="' + okey + ',serial' +'" '+ ((linksourcedata['interfaces'][okey]['remote_id'] != 0 || isHotLink) ? 'disabled="true"' : '' )  +'>' + linksourcedata['interfaces'][okey]['name'] + (isHotLink && linksourcedata['interfaces'][okey]['remote_id'] == 0 ? ' (stop node for serial)' : '')
+                                                     if ( linksourcedata['interfaces'][okey]['remote_id'] != 0) {
+                                                     html += ' connected to '
+                                                     html += nodes[ linksourcedata['interfaces'][okey]['remote_id'] ]['name']
+@@ -5347,7 +5358,7 @@
+                                             for ( key in ordered_name ) {
+                                             okey = reversetab[ordered_name[key]] ;
+                                                 if ( linktargetdata['interfaces'][okey]['type'] == 'serial' ) {
+-                                                    html += '<option value="' + okey + ',serial' +'" '+ ((linktargetdata['interfaces'][okey]['remote_id'] != 0) ? 'disabled="true"' : '' )  +'>' + linktargetdata['interfaces'][okey]['name']
++                                                    html += '<option value="' + okey + ',serial' +'" '+ ((linktargetdata['interfaces'][okey]['remote_id'] != 0 || isHotLink) ? 'disabled="true"' : '' )  +'>' + linktargetdata['interfaces'][okey]['name'] + (isHotLink && linktargetdata['interfaces'][okey]['remote_id'] == 0 ? ' (stop node for serial)' : '')
+                                                     if ( linktargetdata['interfaces'][okey]['remote_id'] != 0) {
+                                                     html += ' connected to '
+                                                     html += nodes[ linktargetdata['interfaces'][okey]['remote_id'] ]['name']

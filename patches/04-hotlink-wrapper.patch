@@ -1,0 +1,37 @@
+--- a/wrappers/unl_wrapper
++++ b/wrappers/unl_wrapper
+@@ -43,7 +43,7 @@
+ $action = $options['a'];
+ 
+ // Checking -T (Tenant ID)
+-if (in_array($action, Array('delete', 'export', 'start', 'stop', 'wipe'))) {
++if (in_array($action, Array('delete', 'export', 'start', 'stop', 'wipe', 'synclinks'))) {
+ 	if (!isset($options['T'])) {
+ 		// Tenant ID is missing
+ 		usage();
+@@ -60,7 +60,7 @@
+ }
+ 
+ // Checking -F (Lab file)
+-if (in_array($action, Array('delete', 'export', 'start', 'stop', 'wipe'))) {
++if (in_array($action, Array('delete', 'export', 'start', 'stop', 'wipe', 'synclinks'))) {
+ 	if (!is_file($options['F'])) {
+ 		// File not found
+ 		usage();
+@@ -295,6 +295,16 @@
+ 			}
+ 		}
+ 		break;
++	case 'synclinks':
++		// Live hot-link: sync TAP/veth attachments to bridges/OVS while nodes are running
++		if (isset($node_id)) {
++			syncNodeLinks($lab -> getNodes()[$node_id], $node_id, $tenant, $lab -> getNetworks());
++		} else {
++			foreach ($lab -> getNodes() as $nid => $node) {
++				syncNodeLinks($node, $nid, $tenant, $lab -> getNetworks());
++			}
++		}
++		break;
+ 	case 'stop':
+ 		// Stopping node(s)
+ 		if (isset($node_id)) {

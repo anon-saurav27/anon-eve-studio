@@ -1,0 +1,39 @@
+--- a/html/api.php
++++ b/html/api.php
+@@ -27,6 +27,7 @@
+ require_once(BASE_DIR.'/html/includes/api_textobjects.php');
+ require_once(BASE_DIR.'/html/includes/api_topology.php');
+ require_once(BASE_DIR.'/html/includes/api_uusers.php');
++require_once(BASE_DIR.'/html/includes/api_studio.php');
+ \Slim\Slim::registerAutoloader();
+ 
+ $app = new \Slim\Slim(Array(
+@@ -670,6 +671,10 @@
+ 		$height = preg_replace('/^\/[A-Za-z0-9_+\/\\s-]+\.unl\/pictures\/[0-9]+\/data\/\([0-9]+\)\/\([0-9]+\)$/', '$1', $s);
+ 		$width = preg_replace('/^\/[A-Za-z0-9_+\/\\s-]+\.unl\/pictures\/[0-9]+\/data\/\([0-9]+\)\/\([0-9]+\)$/', '$1', $s);
+ 		$output = apiGetLabPictureData($lab, $id, $width, $height);
++	} else if (preg_match('/^\/.+\.unl\/ipplan$/', $s)) {
++		$output = apiGetLabIpPlan($lab);
++	} else if (preg_match('/^\/.+\.unl\/publish-data$/', $s)) {
++		$output = apiGetLabPublishData($lab);
+ 	} else if (preg_match('/^\/[A-Za-z0-9_+\/\\s-]+\.unl$/', $s)) {
+ 		$output = apiGetLab($lab);
+ 	} else {
+@@ -803,6 +808,8 @@
+ 	} else if (preg_match('/^\/[A-Za-z0-9_+\/\\s-]+\.unl\/pictures\/[0-9]+$/', $s)) {
+ 		$p['id'] = $id;
+ 		$output = apiEditLabPicture($lab, $p);
++	} else if (preg_match('/^\/.+\.unl\/ipplan$/', $s)) {
++		$output = apiSaveLabIpPlan($lab, $p);
+ 	} else if (preg_match('/^\/[A-Za-z0-9_+\/\\s-]+\.unl$/', $s)) {
+ 		$output = apiEditLab($lab, $p);
+ 	} else if (preg_match('/^\/[A-Za-z0-9_+\/\\s-]+\.unl\/Lock$/', $s)) {
+@@ -940,6 +947,8 @@
+ 			}
+ 		}
+ 		$output = apiAddLabPicture($lab, $p);
++	} else if (preg_match('/^\/.+\.unl\/publish-bundle$/', $s)) {
++		$output = apiCreatePublishZip($lab, $p);
+ 	} else {
+ 		$output['code'] = 400;
+ 		$output['status'] = 'fail';

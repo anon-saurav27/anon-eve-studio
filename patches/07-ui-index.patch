@@ -1,0 +1,15 @@
+--- a/html/themes/default/index.html
++++ b/html/themes/default/index.html
+@@ -45,10 +45,12 @@
+         <script src="/themes/default/js/src/ext-language_tools.js" defer></script>
+ 
+         <script>
++             document.write("<link href='/themes/default/css/eve-studio.css?n=" + Date.now() + "' rel='stylesheet' />");
+              document.write("<script src='/themes/default/js/ebs/functions.js?n=" + Date.now() + "' defer><\/script>");
+              document.write("<script src='/themes/default/js/ebs/actions.js?n=" + Date.now() + "' defer><\/script>");
+              document.write("<script src='/themes/default/js/actions.js?n=" + Date.now() + "' defer><\/script>");
+              document.write("<script src='/themes/default/js/functions.js?n=" + Date.now() + "' defer><\/script>");
++             document.write("<script src='/themes/default/js/eve-studio.js?n=" + Date.now() + "' defer><\/script>");
+         </script>
+         <script src="/themes/default/js/javascript.js" defer></script>
+ 

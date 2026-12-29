@@ -1,0 +1,20 @@
+--- a/html/includes/api_nodes.php
++++ b/html/includes/api_nodes.php
+@@ -228,6 +228,17 @@
+ 	$rc = $lab -> connectNode($id, $p);
+ 
+ 	if ($rc === 0) {
++		// Live hot-link: if this node is running, sync its TAP/veth bridge attachments immediately
++		$tenant = (int) $lab -> getTenant();
++		if ($tenant >= 0 && isset($lab -> getNodes()[$id]) && $lab -> getNodes()[$id] -> getStatus() != 0) {
++			$sync_cmd = 'sudo /opt/unetlab/wrappers/unl_wrapper';
++			$sync_cmd .= ' -a synclinks';
++			$sync_cmd .= ' -T '.$tenant;
++			$sync_cmd .= ' -D '.(int) $id;
++			$sync_cmd .= ' -F "'.$lab -> getPath().'/'.$lab -> getFilename().'"';
++			$sync_cmd .= ' 2>> /opt/unetlab/data/Logs/unl_wrapper.txt';
++			exec($sync_cmd, $sync_o, $sync_rc);
++		}
+ 		$output['code'] = 201;
+ 		$output['status'] = 'success';
+ 		$output['message'] = $GLOBALS['messages'][60023];

@@ -1,0 +1,121 @@
+--- a/html/includes/cli.php
++++ b/html/includes/cli.php
+@@ -1225,6 +1225,118 @@
+ }
+ 
+ /**
++ * Function to live-sync a running node's Ethernet TAP/veth links to Linux bridges / OVS.
++ * Enables plugging, unplugging, and moving Ethernet cables while devices are powered ON.
++ *
++ * @param   Node    $n                  Node object
++ * @param   int     $id                 Node ID
++ * @param   int     $t                  Tenant ID
++ * @param   Array   $nets               Lab networks map
++ * @return  int                         0 means ok
++ */
++function syncNodeLinks($n, $id, $t, $nets) {
++	if ($n -> getStatus() == 0) {
++		return 0;
++	}
++
++	foreach ($n -> getEthernets() as $interface_id => $interface) {
++		if ($n -> getNType() == 'docker') {
++			$tap_name = 'vnet'.$t.'_'.$id.'_'.$interface_id;
++		} else {
++			$tap_name = 'vunl'.$t.'_'.$id.'_'.$interface_id;
++		}
++
++		if (!isInterface($tap_name)) {
++			continue;
++		}
++
++		// Detect current master bridge / OVS
++		$current_br = '';
++		$current_kind = '';
++		$master_link = '/sys/class/net/'.$tap_name.'/master';
++		if (is_link($master_link)) {
++			$resolved = @readlink($master_link);
++			if ($resolved !== false && $resolved !== '') {
++				$current_br = basename($resolved);
++				$current_kind = 'bridge';
++			}
++		}
++		if ($current_br === '') {
++			$ovs_out = Array();
++			$ovs_rc = 1;
++			exec('ovs-vsctl port-to-br '.escapeshellarg($tap_name).' 2>/dev/null', $ovs_out, $ovs_rc);
++			if ($ovs_rc === 0 && !empty($ovs_out[0])) {
++				$current_br = trim($ovs_out[0]);
++				$current_kind = 'ovs';
++			}
++		}
++
++		// Determine desired target bridge / cloud
++		$net_id = (int) $interface -> getNetworkId();
++		$target_br = '';
++		$target_net = null;
++		if ($net_id > 0 && isset($nets[$net_id])) {
++			$target_net = $nets[$net_id];
++			if ($target_net -> isCloud()) {
++				$target_br = $target_net -> getNType();
++			} else {
++				$target_br = 'vnet'.$t.'_'.$net_id;
++				$p = Array(
++					'name' => $target_br,
++					'type' => $target_net -> getNType(),
++					'count' => $target_net -> getCount()
++				);
++				$net_rc = addNetwork($p);
++				if ($net_rc !== 0) {
++					error_log(date('M d H:i:s ').'ERROR: synclinks failed to ensure network '.$target_br.' (rc='.$net_rc.')');
++					continue;
++				}
++			}
++		}
++
++		if ($current_br === $target_br) {
++			continue;
++		}
++
++		// Detach from old bridge / OVS if currently attached
++		if ($current_br !== '') {
++			$o = Array();
++			if ($current_kind === 'bridge') {
++				exec('ip link set dev '.escapeshellarg($tap_name).' nomaster 2>&1', $o, $rc);
++				if ($rc !== 0) {
++					exec('brctl delif '.escapeshellarg($current_br).' '.escapeshellarg($tap_name).' 2>&1', $o, $rc);
++				}
++			} else if ($current_kind === 'ovs') {
++				exec('ovs-vsctl --if-exists del-port '.escapeshellarg($current_br).' '.escapeshellarg($tap_name).' 2>&1', $o, $rc);
++			}
++			error_log(date('M d H:i:s ').'INFO: synclinks detached '.$tap_name.' from '.$current_br);
++		}
++
++		// Attach to new target bridge / OVS if requested
++		if ($target_br !== '') {
++			$o = Array();
++			exec('ip link set dev '.escapeshellarg($tap_name).' up 2>&1', $o, $rc);
++			$conn_rc = connectInterface($target_br, $tap_name);
++			if ($conn_rc === 0) {
++				error_log(date('M d H:i:s ').'INFO: synclinks attached '.$tap_name.' to '.$target_br);
++				if (is_dir('/sys/class/net/'.$target_br.'/bridge') && !preg_match('/^pnet[0-9]+$/', $target_br) && $target_net !== null) {
++					if ($target_net -> getCount() < 3) {
++						exec('brctl setageing '.escapeshellarg($target_br).' 0 2>&1', $o, $rc);
++						exec('echo 2 > /sys/class/net/'.$target_br.'/bridge/multicast_router 2>&1', $o, $rc);
++					} else {
++						exec('brctl setageing '.escapeshellarg($target_br).' 300 2>&1', $o, $rc);
++					}
++				}
++			} else {
++				error_log(date('M d H:i:s ').'ERROR: synclinks failed to attach '.$tap_name.' to '.$target_br.' (rc='.$conn_rc.')');
++			}
++		}
++	}
++
++	return 0;
++}
++
++/**
+  * Function to umount jail for qemu  a node.
+  *
+  * @param   Node    $n                  Node

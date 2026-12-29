@@ -1,0 +1,75 @@
+--- a/html/themes/default/js/actions.js
++++ b/html/themes/default/js/actions.js
+@@ -334,6 +334,7 @@
+            window.connContext = 0
+            if (ROLE == "user" || LOCK == 1 ) return;
+            body = '';
++           body += '<li><a class="action-conn-editip" href="javascript:void(0)"><i class="glyphicon glyphicon-globe"></i> Edit IP / Subnet</a></li>';
+            body += '<li><a class="action-conndelete" href="javascript:void(0)"><i class="glyphicon glyphicon-trash"></i> Delete</a></li>';
+            printContextMenu('Connection', body, e.pageX, e.pageY,false,"menu");
+            return;
+@@ -424,12 +425,22 @@
+                 // Read privileges and set specific actions/elements
+                 if ((ROLE == 'admin' || ROLE == 'editor') &&  LOCK == 0  ) {
+ 
+-                    body += '<li role="separator" class="divider">';/* +
++                    body += '<li role="separator" class="divider">' +
+                         '<li>' +
+                             '<a class="action-nodeinterfaces" data-path="' + node_id + '" data-name="' + title + '"  data-status="'+ status +'" href="javascript:void(0)">' +
+-                        '<i class="glyphicon glyphicon-transfer"></i> ' + MESSAGES[72] +
++                        '<i class="glyphicon glyphicon-transfer"></i> Interfaces (Hot-Link)' +
+                         '</a>' +
+-                        '</li>';*/
++                        '</li>' +
++                        '<li>' +
++                            '<a class="action-node-ipnotes" data-path="' + node_id + '" data-name="' + $(this).attr('data-name') + '" href="javascript:void(0)">' +
++                        '<i class="glyphicon glyphicon-globe"></i> Edit Loopbacks / LANs' +
++                        '</a>' +
++                        '</li>' +
++                        '<li>' +
++                            '<a class="action-node-copycli" data-path="' + node_id + '" data-name="' + $(this).attr('data-name') + '" href="javascript:void(0)">' +
++                        '<i class="glyphicon glyphicon-console"></i> Copy IP CLI Config' +
++                        '</a>' +
++                        '</li>';
+                         if(!isNodeRunning){
+                             body += '<li>' +
+                             '<a class="action-nodeedit control" data-path="' + node_id + '" data-name="' + title + '" href="javascript:void(0)">' +
+@@ -673,7 +684,7 @@
+ // plug show/hide event
+ 
+ $(document).on('mouseover','.node_frame, .network_frame', function (e) {
+-    if ((ROLE == 'admin' || ROLE == 'editor') && LOCK == 0 && ( $(this).attr('data-status') == 0 || $(this).attr('data-status') == undefined ) && !$('#lab-viewport').hasClass('freeSelectMode') ) {
++    if ((ROLE == 'admin' || ROLE == 'editor') && LOCK == 0 && !$('#lab-viewport').hasClass('freeSelectMode') ) {
+          $(this).find('.tag').removeClass("hidden");
+         }
+ }) ;
+@@ -4243,6 +4254,13 @@
+          addModalError("networks cannot be interconnected !!!!" )
+          return
+     }
++    var srcRunning = (form_data['srcNodeType'] == 'node' && parseInt($('#node' + form_data['srcNodeId']).attr('data-status'), 10) == 2);
++    var dstRunning = (form_data['dstNodeType'] == 'node' && parseInt($('#node' + form_data['dstNodeId']).attr('data-status'), 10) == 2);
++    var anyRunning = srcRunning || dstRunning;
++    if ( srcType == 'serial' && anyRunning ) {
++         addModalError("Serial hot-connect requires nodes to be stopped. Ethernet cables can be connected live!");
++         return;
++    }
+     // nonet - nono - netnet
+     if ( form_data['srcNodeType'] == 'node' && form_data['dstNodeType'] == 'node' ) {
+          if ( srcType == 'serial' ) {
+@@ -4269,6 +4287,7 @@
+                   $.when(setNodeInterface(node1, networkId, iface1) ).done( function () {
+                      $.when(setNodeInterface(node2, networkId, iface2)).done( function () {
+                        $.when(setNetworkiVisibility( networkId , 0 )).done( function () {
++                         if (anyRunning) addMessage('success', 'Live Hot-Link connected.');
+                          $(e.target).parents('.modal').attr('skipRedraw', true);
+                          $(e.target).parents('.modal').modal('hide');
+                        });
+@@ -4289,6 +4308,7 @@
+              var bridge = form_data['srcNodeId']
+        }
+        $.when(setNodeInterface(node, bridge, iface)).done( function () {
++                if (anyRunning) addMessage('success', 'Live Hot-Link connected.');
+                 $(e.target).parents('.modal').attr('skipRedraw', true);
+                 $(e.target).parents('.modal').modal('hide');
+        });

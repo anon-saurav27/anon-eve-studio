@@ -1,0 +1,40 @@
+--- a/html/includes/api_networks.php
++++ b/html/includes/api_networks.php
+@@ -56,20 +56,30 @@
+  */
+ function apiDeleteLabNetwork($lab, $id) {
+ 	// Deleting the network
+-	$network = $lab->getNetworks()[$id];
++	$network = isset($lab -> getNetworks()[$id]) ? $lab -> getNetworks()[$id] : null;
+ 	$rc = $lab -> deleteNetwork($id);
+ 
+ 	if ($rc === 0) {
++		// Live hot-link: immediately detach any running nodes that were attached to this network
++		$tenant = (int) $lab -> getTenant();
++		if ($tenant >= 0) {
++			$sync_cmd = 'sudo /opt/unetlab/wrappers/unl_wrapper';
++			$sync_cmd .= ' -a synclinks';
++			$sync_cmd .= ' -T '.$tenant;
++			$sync_cmd .= ' -F "'.$lab -> getPath().'/'.$lab -> getFilename().'"';
++			$sync_cmd .= ' 2>> /opt/unetlab/data/Logs/unl_wrapper.txt';
++			exec($sync_cmd, $sync_o, $sync_rc);
++		}
+ 		$output['code'] = 200;
+ 		$output['status'] = 'success';
+ 		$output['message'] = $GLOBALS['messages'][60023];
+ 		$output['data'] = Array(
+-			'id'=>$id,
+-			'count' => $network -> getCount(),
+-			'left' => $network -> getLeft(),
+-			'name' => $network -> getName(),
+-			'top' => $network -> getTop(),
+-			'type' => $network -> getNType()
++			'id' => $id,
++			'count' => $network ? $network -> getCount() : 0,
++			'left' => $network ? $network -> getLeft() : 0,
++			'name' => $network ? $network -> getName() : '',
++			'top' => $network ? $network -> getTop() : 0,
++			'type' => $network ? $network -> getNType() : ''
+ 		);
+ 	} else {
+ 		$output['code'] = 400;

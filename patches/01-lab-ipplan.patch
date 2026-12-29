@@ -1,0 +1,90 @@
+--- a/html/includes/__lab.php
++++ b/html/includes/__lab.php
+@@ -41,6 +41,7 @@
+ 	private $version;
+ 	private $scripttimeout;
+ 	private $lock;
++	private $ipplan = '';
+ 
+ 	/**
+ 	 * Constructor which load an existent lab or create an empty one.
+@@ -138,6 +139,20 @@
+ 				$this -> body = htmlspecialchars($result, ENT_DISALLOWED, 'UTF-8', TRUE);
+ 			} else if (strlen($result) !== 0) {
+ 				error_log(date('M d H:i:s ').'WARNING: '.$f.' '.$GLOBALS['messages'][20006]);
++			}
++
++			// Lab IP plan (stored base64-encoded JSON so stock EVE-NG ignores it cleanly)
++			$result = $xml -> xpath('//lab/ipplan');
++			$result = (string) array_pop($result);
++			if (strlen($result) !== 0) {
++				$decoded_ipplan = base64_decode($result, true);
++				if ($decoded_ipplan !== false && json_decode($decoded_ipplan, true) !== null) {
++					$this -> ipplan = $decoded_ipplan;
++				} else if (json_decode($result, true) !== null) {
++					$this -> ipplan = $result;
++				} else {
++					$this -> ipplan = '';
++				}
+ 			}
+ 
+ 			// Lab author
+@@ -795,6 +810,50 @@
+ 	}
+ 
+ 	/**
++	 * Method to get lab IP plan as an associative array.
++	 *
++	 * @return  Array                       Decoded IP plan or empty array
++	 */
++	public function getIpPlan() {
++		if (!empty($this -> ipplan)) {
++			$decoded = json_decode($this -> ipplan, true);
++			if (is_array($decoded)) {
++				return $decoded;
++			}
++		}
++		return Array();
++	}
++
++	/**
++	 * Method to set lab IP plan (array or JSON string) and save the lab.
++	 *
++	 * @param   mixed   $data               Associative array or JSON string
++	 * @return  int                         0 means ok
++	 */
++	public function setIpPlan($data) {
++		if (is_array($data)) {
++			$encoded = json_encode($data);
++			if ($encoded === false) {
++				return 20030;
++			}
++			$this -> ipplan = $encoded;
++			return $this -> save();
++		} else if (is_string($data)) {
++			if (trim($data) === '') {
++				$this -> ipplan = '';
++				return $this -> save();
++			}
++			$decoded = json_decode($data, true);
++			if ($decoded === null && json_last_error() !== JSON_ERROR_NONE) {
++				return 20030;
++			}
++			$this -> ipplan = json_encode($decoded);
++			return $this -> save();
++		}
++		return 20030;
++	}
++
++	/**
+ 	 * Method to get lab description.
+ 	 *
+ 	 * @return  string                      Lab description or False if not set
+@@ -1158,6 +1217,7 @@
+ 		if (isset($this -> author)) $xml -> addAttribute('author', $this -> author);
+ 		if (isset($this -> description)) $xml -> addChild('description', $this -> description);
+ 		if (isset($this -> body)) $xml -> addChild('body', $this -> body);
++		if (!empty($this -> ipplan)) $xml -> addChild('ipplan', base64_encode($this -> ipplan));
+ 
+ 		// Add topology
+ 		if (!empty($this -> getNodes()) || !empty($this -> getNetworks())) {
