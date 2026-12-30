@@ -18,6 +18,7 @@
             rotatePills: true,
             showNodeNotes: true,
             showEmptyHints: true,
+            skipLanAutoIp: true,
             fontSize: 12
         },
         links: {},
@@ -316,6 +317,47 @@
         if (!info) return '10.1.1.0/' + newPrefix;
         var mask = prefixToMaskInt(newPrefix);
         return intToIp((info.ipInt & mask) >>> 0) + '/' + newPrefix;
+    }
+
+    // ---------------------------------------------------------------------
+    // Device Role Classification (Router / L2 Switch / Host) & LAN Detection
+    // ---------------------------------------------------------------------
+    function classifyNodeRole(node) {
+        if (!node || typeof node !== 'object') return 'router';
+        var type = String(node.type || '').toLowerCase();
+        var tpl = String(node.template || '').toLowerCase();
+        var img = String(node.image || '').toLowerCase();
+        var icon = String(node.icon || '').toLowerCase();
+        var name = String(node.name || '').toLowerCase().trim();
+
+        // Hosts / PCs / Servers / VPCS
+        if (type === 'vpcs' || tpl === 'vpcs') return 'host';
+        if (/(desktop|laptop|pc|server|host|client|ipphone|workstation)/i.test(icon)) return 'host';
+        if (/^(vpc|pc|host|client|srv|server)\d*\b/i.test(name)) return 'host';
+
+        // L2 Switches / Hubs (keep L3 multilayer switches as router unless image/name indicates L2)
+        var isL3SwitchIcon = /switch[\s_-]*l3/i.test(icon);
+        var hasL2Hint = /(\bl2\b|linuxl2|viosl2|l2[-_]|iou.*l2|iol.*l2)/i.test(tpl + ' ' + img);
+        if (/(viosl2|switch|iou.*l2|iol.*l2)/i.test(tpl)) return 'switch';
+        if (hasL2Hint) return 'switch';
+        if (/(switch|hub)/i.test(icon) && (!isL3SwitchIcon || hasL2Hint || /^l2/i.test(name))) return 'switch';
+        if (/^(sw|switch|l2sw|hub)\d*\b/i.test(name)) return 'switch';
+
+        return 'router';
+    }
+
+    function isLanLink(link, nodes) {
+        if (!link) return false;
+        nodes = nodes || {};
+        var sIsNode = (link.source_type === 'node') || (String(link.source || '').indexOf('node') === 0);
+        var dIsNode = (link.destination_type === 'node') || (String(link.destination || '').indexOf('node') === 0);
+        if (!sIsNode || !dIsNode) return true;
+
+        var sId = String(link.source || '').replace('node', '');
+        var dId = String(link.destination || '').replace('node', '');
+        var sRole = classifyNodeRole(nodes[sId]);
+        var dRole = classifyNodeRole(nodes[dId]);
+        return (sRole === 'switch' || sRole === 'host' || dRole === 'switch' || dRole === 'host');
     }
 
     // ---------------------------------------------------------------------
@@ -863,8 +905,10 @@
 
             if (cfg && cfg.subnet && plan.style.showSubnets) {
                 var loc = autoLocs[key] !== undefined ? autoLocs[key] : 0.5;
-                var mx = p1.x + (p2.x - p1.x) * loc;
-                var my = p1.y + (p2.y - p1.y) * loc;
+                var offX = (typeof cfg.dx === 'number' && isFinite(cfg.dx)) ? cfg.dx : 0;
+                var offY = (typeof cfg.dy === 'number' && isFinite(cfg.dy)) ? cfg.dy : 0;
+                var mx = p1.x + (p2.x - p1.x) * loc + offX;
+                var my = p1.y + (p2.y - p1.y) * loc + offY;
                 var deg = plan.style.rotatePills ? normalizeAngleDeg(Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180 / Math.PI) : 0;
                 var ph = Math.round(fontSize * 1.8);
                 var pw = Math.max(66, cfg.subnet.length * (fontSize * 0.64) + 16);
@@ -918,10 +962,12 @@
             if (plan.style.showNodeNotes && noteText) {
                 var pos = nodeCfg.notesPos || 'left';
                 var noteLines = noteText.split(/\r?\n/);
-                var nx = pos === 'right' ? 34 : (pos === 'left' ? -34 : 0);
+                var nOffX = (typeof nodeCfg.dx === 'number' && isFinite(nodeCfg.dx)) ? nodeCfg.dx : 0;
+                var nOffY = (typeof nodeCfg.dy === 'number' && isFinite(nodeCfg.dy)) ? nodeCfg.dy : 0;
+                var nx = (pos === 'right' ? 34 : (pos === 'left' ? -34 : 0)) + nOffX;
                 var anchor = pos === 'right' ? 'start' : (pos === 'left' ? 'end' : 'middle');
                 var step = Math.round(fontSize * 1.3);
-                var startY = pos === 'top' ? (-28 - (noteLines.length - 1) * step) : (pos === 'bottom' ? 50 : (-((noteLines.length - 1) * step / 2)));
+                var startY = (pos === 'top' ? (-28 - (noteLines.length - 1) * step) : (pos === 'bottom' ? 50 : (-((noteLines.length - 1) * step / 2)))) + nOffY;
                 noteLines.forEach(function (ln, idx) {
                     svg.push('<text x="' + nx + '" y="' + (startY + idx * step) + '" text-anchor="' + anchor + '" fill="' + (dark ? '#e2e8f0' : '#0f172a') + '" font-size="' + fontSize + '" font-weight="600">' + escapeXml(ln.trim()) + '</text>');
                 });
@@ -1133,6 +1179,8 @@
         suggestRouterPairSubnet: suggestRouterPairSubnet,
         suggestSequentialSubnet: suggestSequentialSubnet,
         makeLinkKey: makeLinkKey,
+        classifyNodeRole: classifyNodeRole,
+        isLanLink: isLanLink,
         computeAutoPillLocations: computeAutoPillLocations,
         getNodeLoopbacks: getNodeLoopbacks,
         formatNodeLoopbacksText: formatNodeLoopbacksText,
@@ -1297,6 +1345,30 @@
         };
     }
 
+    function getCanvasZoom() {
+        try {
+            if ($('#zoomslide').length && typeof $('#zoomslide').slider === 'function') {
+                var v = $('#zoomslide').slider('value');
+                if (typeof v === 'number' && v > 0) return v / 100;
+            }
+        } catch (e) {}
+        return 1;
+    }
+
+    function applyPillTransform($inner, deg, dx, dy) {
+        if (!$inner || !$inner.length) return;
+        dx = (typeof dx === 'number' && isFinite(dx)) ? dx : 0;
+        dy = (typeof dy === 'number' && isFinite(dy)) ? dy : 0;
+        var parts = [];
+        if (dx !== 0 || dy !== 0) {
+            parts.push('translate(' + dx + 'px, ' + dy + 'px)');
+        }
+        if (state.plan.style.rotatePills && deg !== undefined && deg !== null) {
+            parts.push('rotate(' + deg.toFixed(1) + 'deg)');
+        }
+        $inner.css('transform', parts.join(' '));
+    }
+
     function updatePillRotations() {
         if (!window.lab_topology || !window.lab_topology.getAllConnections) return;
         var rotate = !!state.plan.style.rotatePills;
@@ -1308,15 +1380,22 @@
             el.style.zIndex = '1030';
             var $inner = $(el).find('.eve-subnet-pill-inner');
             if (!$inner.length) return;
+            var key = conn._eveLink ? makeLinkKey(conn._eveLink) : '';
+            var cfg = (key && state.plan.links && state.plan.links[key]) || {};
+            var dx = (typeof cfg.dx === 'number' && isFinite(cfg.dx)) ? cfg.dx : 0;
+            var dy = (typeof cfg.dy === 'number' && isFinite(cfg.dy)) ? cfg.dy : 0;
             if (!rotate) {
-                $inner.css('transform', '');
+                applyPillTransform($inner, null, dx, dy);
                 return;
             }
             var c1 = getElementCenter($(conn.source));
             var c2 = getElementCenter($(conn.target));
-            if (!c1 || !c2) return;
+            if (!c1 || !c2) {
+                applyPillTransform($inner, null, dx, dy);
+                return;
+            }
             var deg = normalizeAngleDeg(Math.atan2(c2.y - c1.y, c2.x - c1.x) * 180 / Math.PI);
-            $inner.css('transform', 'rotate(' + deg.toFixed(1) + 'deg)');
+            applyPillTransform($inner, deg, dx, dy);
         });
     }
 
@@ -1367,12 +1446,49 @@
             var $nodeEl = $('#node' + nodeId);
             if (!$nodeEl.length) return;
             var posClass = 'pos-' + (nCfg.notesPos || 'left');
-            var $note = $('<div class="eve-node-notes ' + posClass + '" title="Click to edit loopbacks / LANs"></div>');
+            var dx = (typeof nCfg.dx === 'number' && isFinite(nCfg.dx)) ? nCfg.dx : 0;
+            var dy = (typeof nCfg.dy === 'number' && isFinite(nCfg.dy)) ? nCfg.dy : 0;
+            var $note = $('<div class="eve-node-notes ' + posClass + '" title="Click to edit · Drag to move"></div>');
             $note.attr('data-node-id', nodeId).text(text);
-            $note.on('click', function (ev) {
-                ev.stopPropagation();
-                ev.preventDefault();
-                openNodeNotesModal(nodeId);
+            $note[0].style.setProperty('--eve-note-dx', dx + 'px');
+            $note[0].style.setProperty('--eve-note-dy', dy + 'px');
+            $note.on('mousedown', function (e) {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                e.preventDefault();
+                var startX = e.clientX;
+                var startY = e.clientY;
+                var zoom = getCanvasZoom();
+                var origDx = (typeof nCfg.dx === 'number' && isFinite(nCfg.dx)) ? nCfg.dx : 0;
+                var origDy = (typeof nCfg.dy === 'number' && isFinite(nCfg.dy)) ? nCfg.dy : 0;
+                var curDx = origDx, curDy = origDy, moved = false;
+
+                $(document).on('mousemove.eveNoteDrag', function (me) {
+                    var dist = Math.hypot(me.clientX - startX, me.clientY - startY);
+                    if (!moved && dist >= 5) {
+                        moved = true;
+                        $note.addClass('eve-dragging');
+                    }
+                    if (moved) {
+                        curDx = Math.round(origDx + (me.clientX - startX) / zoom);
+                        curDy = Math.round(origDy + (me.clientY - startY) / zoom);
+                        $note[0].style.setProperty('--eve-note-dx', curDx + 'px');
+                        $note[0].style.setProperty('--eve-note-dy', curDy + 'px');
+                    }
+                }).on('mouseup.eveNoteDrag', function () {
+                    $(document).off('.eveNoteDrag');
+                    $note.removeClass('eve-dragging');
+                    if (!moved) {
+                        openNodeNotesModal(nodeId);
+                    } else {
+                        if (!state.plan.nodes[nodeId]) state.plan.nodes[nodeId] = {};
+                        state.plan.nodes[nodeId].dx = curDx;
+                        state.plan.nodes[nodeId].dy = curDy;
+                        saveIpPlan(state.plan).fail(function (msg) {
+                            notify('danger', String(msg));
+                        });
+                    }
+                });
             });
             $nodeEl.append($note);
         });
@@ -1384,6 +1500,7 @@
         if (!window.lab_topology || !window.lab_topology.getAllConnections) return;
 
         var editable = canEditTopology();
+        var skipLan = !!state.plan.style.skipLanAutoIp;
         var conns = window.lab_topology.getAllConnections();
         var segments = [];
 
@@ -1395,7 +1512,8 @@
             var c1 = getElementCenter($(conn.source));
             var c2 = getElementCenter($(conn.target));
             var cfg = (state.plan.links && state.plan.links[key]) || null;
-            var showPill = (cfg && cfg.subnet && state.plan.style.showSubnets) || ((!cfg || !cfg.subnet) && state.plan.style.showEmptyHints && editable);
+            var hideEmpty = skipLan && isLanLink(link, state.nodes);
+            var showPill = (cfg && cfg.subnet && state.plan.style.showSubnets) || ((!cfg || !cfg.subnet) && state.plan.style.showEmptyHints && editable && !hideEmpty);
             if (c1 && c2 && showPill) {
                 segments.push({ key: key, p1: c1, p2: c2 });
             }
@@ -1409,13 +1527,14 @@
             var key = makeLinkKey(link);
             var cfg = (state.plan.links && state.plan.links[key]) || null;
             var loc = pillLocs[key] !== undefined ? pillLocs[key] : 0.5;
+            var hideEmpty = skipLan && isLanLink(link, state.nodes);
 
             try { conn.removeOverlay('eveSubnetOverlay'); } catch (e) {}
 
             var overlayLabel = '';
             if (cfg && cfg.subnet && state.plan.style.showSubnets) {
                 overlayLabel = '<span class="eve-subnet-pill-inner">' + escapeXml(cfg.subnet) + '</span>';
-            } else if ((!cfg || !cfg.subnet) && state.plan.style.showEmptyHints && editable) {
+            } else if ((!cfg || !cfg.subnet) && state.plan.style.showEmptyHints && editable && !hideEmpty) {
                 overlayLabel = '<span class="eve-subnet-pill-inner eve-empty-pill">+ IP</span>';
             }
 
@@ -1424,17 +1543,54 @@
                     id: 'eveSubnetOverlay',
                     location: loc,
                     label: overlayLabel,
-                    cssClass: 'eve-subnet-overlay',
-                    events: {
-                        click: function (overlay, e) {
-                            e.stopPropagation();
-                            e.preventDefault();
-                            openQuickIpPopover(link, e.pageX, e.pageY);
-                        }
-                    }
+                    cssClass: 'eve-subnet-overlay'
                 }]);
                 if (ov && ov.getElement && ov.getElement()) {
-                    ov.getElement().style.zIndex = '1030';
+                    var el = ov.getElement();
+                    el.style.zIndex = '1030';
+                    $(el).attr('title', 'Click to edit · Drag to move')
+                        .off('mousedown.evePill')
+                        .on('mousedown.evePill', function (e) {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            e.preventDefault();
+                            var startX = e.clientX;
+                            var startY = e.clientY;
+                            var zoom = getCanvasZoom();
+                            var curCfg = (state.plan.links && state.plan.links[key]) || {};
+                            var origDx = (typeof curCfg.dx === 'number' && isFinite(curCfg.dx)) ? curCfg.dx : 0;
+                            var origDy = (typeof curCfg.dy === 'number' && isFinite(curCfg.dy)) ? curCfg.dy : 0;
+                            var curDx = origDx, curDy = origDy, moved = false;
+                            var $inner = $(el).find('.eve-subnet-pill-inner');
+                            var c1 = getElementCenter($(conn.source));
+                            var c2 = getElementCenter($(conn.target));
+                            var deg = (c1 && c2) ? normalizeAngleDeg(Math.atan2(c2.y - c1.y, c2.x - c1.x) * 180 / Math.PI) : 0;
+
+                            $(document).on('mousemove.evePillDrag', function (me) {
+                                var dist = Math.hypot(me.clientX - startX, me.clientY - startY);
+                                if (!moved && dist >= 5) {
+                                    moved = true;
+                                    $(el).addClass('eve-dragging');
+                                }
+                                if (moved) {
+                                    curDx = Math.round(origDx + (me.clientX - startX) / zoom);
+                                    curDy = Math.round(origDy + (me.clientY - startY) / zoom);
+                                    applyPillTransform($inner, deg, curDx, curDy);
+                                }
+                            }).on('mouseup.evePillDrag', function (ue) {
+                                $(document).off('.evePillDrag');
+                                $(el).removeClass('eve-dragging');
+                                if (!moved) {
+                                    openQuickIpPopover(link, ue.pageX, ue.pageY);
+                                } else if (state.plan.links && state.plan.links[key] && state.plan.links[key].subnet) {
+                                    state.plan.links[key].dx = curDx;
+                                    state.plan.links[key].dy = curDy;
+                                    saveIpPlan(state.plan).fail(function (msg) {
+                                        notify('danger', String(msg));
+                                    });
+                                }
+                            });
+                        });
                 }
             }
 
@@ -1458,11 +1614,17 @@
 
     function autoAssignAllEmpty() {
         var count = 0;
+        var skipped = 0;
         var seqIdx = 0;
+        var skipLan = !!state.plan.style.skipLanAutoIp;
         getSortedLinks(state.topology, state.nodes).forEach(function (row) {
             var key = makeLinkKey(row.link);
             if (state.plan.links && state.plan.links[key] && state.plan.links[key].subnet) {
                 seqIdx++;
+                return;
+            }
+            if (skipLan && isLanLink(row.link, state.nodes)) {
+                skipped++;
                 return;
             }
             var sug = suggestRouterPairSubnet(row.ord.left.name, row.ord.right.name, seqIdx);
@@ -1474,11 +1636,14 @@
             seqIdx++;
         });
         if (count === 0) {
-            notify('info', 'All links already have subnets. Open IP Planner to edit or overwrite.');
+            notify('info', skipped > 0
+                ? ('All router links already have subnets (skipped ' + skipped + ' LAN/switch link(s)). Open IP Planner to edit or turn off "Skip LAN".')
+                : 'All links already have subnets. Open IP Planner to edit or overwrite.');
             return;
         }
         saveIpPlan(state.plan).done(function () {
-            notify('success', 'Auto-assigned ' + count + ' link subnet(s).');
+            var extra = skipped > 0 ? (' (skipped ' + skipped + ' LAN/switch link(s))') : '';
+            notify('success', 'Auto-assigned ' + count + ' router link subnet(s)' + extra + '.');
         }).fail(function (msg) {
             notify('danger', String(msg));
         });
@@ -1616,6 +1781,7 @@
         var $pos = $pop.find('.eve-pop-pos');
         var $posVal = $pop.find('.eve-pop-pos-val');
         var manualPos = hasManualPos ? existing.pos : null;
+        var resetOffset = false;
 
         function liveMoveOverlay(loc) {
             var conn = state.connByKey[key];
@@ -1659,6 +1825,11 @@
         });
         $pop.find('.eve-btn-pos-auto').on('click', function () {
             manualPos = null;
+            resetOffset = true;
+            if (state.plan.links && state.plan.links[key]) {
+                delete state.plan.links[key].dx;
+                delete state.plan.links[key].dy;
+            }
             $pos.val(50);
             $posVal.text('Auto');
             liveMoveOverlay(0.5);
@@ -1721,6 +1892,10 @@
                 entry[ord.right.field] = $right.val().trim() || ep.bShort;
                 if (manualPos !== null) {
                     entry.pos = Math.round(manualPos * 100) / 100;
+                }
+                if (!resetOffset && existing) {
+                    if (typeof existing.dx === 'number' && isFinite(existing.dx)) entry.dx = existing.dx;
+                    if (typeof existing.dy === 'number' && isFinite(existing.dy)) entry.dy = existing.dy;
                 }
                 state.plan.links[key] = entry;
             }
@@ -1874,12 +2049,19 @@
         $m.modal('show');
         $m.find('.eve-nn-save').on('click', function () {
             var clean = loopbacks.filter(function (lb) { return lb.cidr && lb.cidr.trim() !== ''; });
-            state.plan.nodes[String(nodeId)] = {
+            var newPos = $m.find('.eve-nn-pos').val();
+            var keepOffset = (newPos === (existing.notesPos || 'left'));
+            var nextNodeCfg = {
                 loopbacks: clean,
                 notes: clean.map(function (lb) { return lb.cidr; }).join('\n'),
-                notesPos: $m.find('.eve-nn-pos').val(),
+                notesPos: newPos,
                 os: $m.find('.eve-nn-os').val()
             };
+            if (keepOffset) {
+                if (typeof existing.dx === 'number' && isFinite(existing.dx)) nextNodeCfg.dx = existing.dx;
+                if (typeof existing.dy === 'number' && isFinite(existing.dy)) nextNodeCfg.dy = existing.dy;
+            }
+            state.plan.nodes[String(nodeId)] = nextNodeCfg;
             saveIpPlan(state.plan).done(function () {
                 $m.modal('hide');
                 notify('success', node.name + ' loopbacks saved.');
@@ -1902,21 +2084,26 @@
             var cfg = (state.plan.links && state.plan.links[key]) || {};
             var leftIp = cfg[row.ord.left.field] || '';
             var rightIp = cfg[row.ord.right.field] || '';
+            var lanFlag = isLanLink(row.link, state.nodes);
+            var lanTag = lanFlag ? ' <span class="eve-lan-tag" title="Switch / Host / Cloud link">LAN</span>' : '';
             linksRows +=
                 '<tr data-link-key="' + escapeXml(key) + '"' +
+                    ' data-is-lan="' + (lanFlag ? '1' : '0') + '"' +
                     ' data-left-field="' + row.ord.left.field + '"' +
                     ' data-right-field="' + row.ord.right.field + '"' +
                     ' data-left-name="' + escapeXml(row.ord.left.name) + '"' +
                     ' data-right-name="' + escapeXml(row.ord.right.name) + '">' +
-                    '<td style="white-space:nowrap;"><strong>' + escapeXml(row.ord.left.name) + '</strong><span class="eve-badge">' + escapeXml(row.ord.left.iface || '-') + '</span></td>' +
-                    '<td><input type="text" class="form-control eve-mono eve-ip-left" value="' + escapeXml(leftIp) + '" placeholder=".1" style="width:96px;"/></td>' +
-                    '<td><input type="text" class="form-control eve-mono eve-ip-subnet" value="' + escapeXml(cfg.subnet || '') + '" placeholder="13.1.1.0/24" style="width:170px;"/></td>' +
+                    '<td style="width:34px;text-align:center;"><input type="checkbox" class="eve-chk-row"/></td>' +
+                    '<td style="white-space:nowrap;"><strong>' + escapeXml(row.ord.left.name) + '</strong><span class="eve-badge">' + escapeXml(row.ord.left.iface || '-') + '</span>' + lanTag + '</td>' +
+                    '<td><input type="text" class="form-control eve-mono eve-ip-left" value="' + escapeXml(leftIp) + '" placeholder=".1" style="width:88px;"/></td>' +
+                    '<td><input type="text" class="form-control eve-mono eve-ip-subnet" value="' + escapeXml(cfg.subnet || '') + '" placeholder="13.1.1.0/24" style="width:162px;"/></td>' +
                     '<td style="white-space:nowrap;"><strong>' + escapeXml(row.ord.right.name) + '</strong><span class="eve-badge">' + escapeXml(row.ord.right.iface || '-') + '</span></td>' +
-                    '<td><input type="text" class="form-control eve-mono eve-ip-right" value="' + escapeXml(rightIp) + '" placeholder=".2" style="width:96px;"/></td>' +
+                    '<td><input type="text" class="form-control eve-mono eve-ip-right" value="' + escapeXml(rightIp) + '" placeholder=".2" style="width:88px;"/></td>' +
+                    '<td style="width:40px;text-align:center;"><button type="button" class="eve-row-clear" title="Clear this link IP">&times;</button></td>' +
                 '</tr>';
         });
         if (!linksRows) {
-            linksRows = '<tr><td colspan="5" style="text-align:center;color:#6b7280;padding:20px;">No links found in this lab yet. Connect nodes first.</td></tr>';
+            linksRows = '<tr><td colspan="7" style="text-align:center;color:#6b7280;padding:20px;">No links found in this lab yet. Connect nodes first.</td></tr>';
         }
 
         var draftNodes = {};
@@ -1955,8 +2142,13 @@
                         '</ul>' +
 
                         '<div class="eve-tab-pane active" id="eve-tab-links">' +
-                            '<p>Edit subnets directly below, or click any cable on the topology. Links are ordered smaller to bigger and saved inside the lab <code>.unl</code> file.</p>' +
-                            '<div class="table-responsive"><table><thead><tr><th>Device A</th><th>IP A</th><th>Subnet (CIDR)</th><th>Device B</th><th>IP B</th></tr></thead><tbody>' + linksRows + '</tbody></table></div>' +
+                            '<p>Edit or clear subnets below, or drag any subnet pill directly on the topology to reposition it. Changes are saved inside the lab <code>.unl</code> file.</p>' +
+                            '<div class="eve-table-toolbar">' +
+                                '<button type="button" class="btn btn-default btn-sm eve-bulk-clear-selected">Clear Selected</button>' +
+                                '<button type="button" class="btn btn-default btn-sm eve-bulk-clear-lan">Clear LAN / Switch IPs</button>' +
+                                '<button type="button" class="btn btn-default btn-sm eve-bulk-clear-all" style="color:#b91c1c;border-color:#fca5a5;">Clear All IPs</button>' +
+                            '</div>' +
+                            '<div class="table-responsive"><table><thead><tr><th style="width:34px;text-align:center;"><input type="checkbox" class="eve-chk-all" title="Select all"/></th><th>Device A</th><th>IP A</th><th>Subnet (CIDR)</th><th>Device B</th><th>IP B</th><th style="width:40px;"></th></tr></thead><tbody>' + linksRows + '</tbody></table></div>' +
                         '</div>' +
 
                         '<div class="eve-tab-pane" id="eve-tab-nodes">' +
@@ -2004,6 +2196,7 @@
                                     '<label class="eve-toggle-item"><input type="checkbox" class="eve-st-rotate"' + (st.rotatePills ? ' checked' : '') + '/> Rotate Pills Along Cables</label>' +
                                     '<label class="eve-toggle-item"><input type="checkbox" class="eve-st-notes"' + (st.showNodeNotes ? ' checked' : '') + '/> Show Node Loopback Labels</label>' +
                                     '<label class="eve-toggle-item"><input type="checkbox" class="eve-st-hints"' + (st.showEmptyHints ? ' checked' : '') + '/> Show + IP Hint on Unlabeled Links</label>' +
+                                    '<label class="eve-toggle-item"><input type="checkbox" class="eve-st-skiplan"' + (st.skipLanAutoIp ? ' checked' : '') + '/> Skip L2 Switch / PC (LAN) Links in Auto-IP</label>' +
                                 '</div>' +
                             '</div>' +
                         '</div>' +
@@ -2117,8 +2310,10 @@
                     var entry = { subnet: normalized };
                     entry[lf] = lval || ep.aShort;
                     entry[rf] = rval || ep.bShort;
-                    if (state.plan.links[key] && typeof state.plan.links[key].pos === 'number') {
-                        entry.pos = state.plan.links[key].pos;
+                    if (state.plan.links[key]) {
+                        if (typeof state.plan.links[key].pos === 'number') entry.pos = state.plan.links[key].pos;
+                        if (typeof state.plan.links[key].dx === 'number') entry.dx = state.plan.links[key].dx;
+                        if (typeof state.plan.links[key].dy === 'number') entry.dy = state.plan.links[key].dy;
                     }
                     draft.links[key] = entry;
                 }
@@ -2127,12 +2322,18 @@
             nodeIds.forEach(function (nid) {
                 var d = draftNodes[nid];
                 var clean = d.loopbacks.filter(function (lb) { return lb.cidr && lb.cidr.trim() !== ''; });
-                draft.nodes[nid] = {
+                var oldNode = (state.plan.nodes && state.plan.nodes[nid]) || {};
+                var nodeObj = {
                     loopbacks: clean,
                     notes: clean.map(function (lb) { return lb.cidr; }).join('\n'),
                     notesPos: d.notesPos,
                     os: d.os
                 };
+                if (d.notesPos === (oldNode.notesPos || 'left')) {
+                    if (typeof oldNode.dx === 'number' && isFinite(oldNode.dx)) nodeObj.dx = oldNode.dx;
+                    if (typeof oldNode.dy === 'number' && isFinite(oldNode.dy)) nodeObj.dy = oldNode.dy;
+                }
+                draft.nodes[nid] = nodeObj;
             });
             draft.style = {
                 darkPill: $m.find('.eve-st-darkpill').is(':checked'),
@@ -2141,6 +2342,7 @@
                 rotatePills: $m.find('.eve-st-rotate').is(':checked'),
                 showNodeNotes: $m.find('.eve-st-notes').is(':checked'),
                 showEmptyHints: $m.find('.eve-st-hints').is(':checked'),
+                skipLanAutoIp: $m.find('.eve-st-skiplan').is(':checked'),
                 fontSize: clampFontSize($m.find('.eve-fs-range').val())
             };
             return draft;
@@ -2172,14 +2374,62 @@
             copyToClipboard(all, $(this));
         });
 
+        $m.find('.eve-chk-all').on('change', function () {
+            $m.find('.eve-chk-row').prop('checked', $(this).is(':checked'));
+        });
+        $m.on('click', '.eve-row-clear', function () {
+            var $tr = $(this).closest('tr');
+            $tr.find('.eve-ip-subnet, .eve-ip-left, .eve-ip-right').val('');
+            $tr.find('.eve-chk-row').prop('checked', false);
+        });
+        $m.find('.eve-bulk-clear-selected').on('click', function () {
+            var cleared = 0;
+            $m.find('#eve-tab-links tr[data-link-key]').each(function () {
+                var $chk = $(this).find('.eve-chk-row');
+                if ($chk.is(':checked')) {
+                    $(this).find('.eve-ip-subnet, .eve-ip-left, .eve-ip-right').val('');
+                    $chk.prop('checked', false);
+                    cleared++;
+                }
+            });
+            $m.find('.eve-chk-all').prop('checked', false);
+            notify(cleared ? 'info' : 'warning', cleared ? ('Cleared ' + cleared + ' selected link(s). Click Save All Changes to apply.') : 'Select one or more rows first.');
+        });
+        $m.find('.eve-bulk-clear-lan').on('click', function () {
+            var cleared = 0;
+            $m.find('#eve-tab-links tr[data-is-lan="1"]').each(function () {
+                var $sub = $(this).find('.eve-ip-subnet');
+                if ($sub.val().trim() || $(this).find('.eve-ip-left').val().trim() || $(this).find('.eve-ip-right').val().trim()) {
+                    cleared++;
+                }
+                $(this).find('.eve-ip-subnet, .eve-ip-left, .eve-ip-right').val('');
+                $(this).find('.eve-chk-row').prop('checked', false);
+            });
+            notify('info', 'Cleared ' + cleared + ' LAN / switch link(s). Click Save All Changes to apply.');
+        });
+        $m.find('.eve-bulk-clear-all').on('click', function () {
+            var cleared = 0;
+            $m.find('#eve-tab-links tr[data-link-key]').each(function () {
+                if ($(this).find('.eve-ip-subnet').val().trim()) cleared++;
+                $(this).find('.eve-ip-subnet, .eve-ip-left, .eve-ip-right').val('');
+                $(this).find('.eve-chk-row').prop('checked', false);
+            });
+            $m.find('.eve-chk-all').prop('checked', false);
+            notify('info', 'Cleared ' + cleared + ' link(s). Click Save All Changes to apply.');
+        });
+
         $m.find('.eve-auto-apply').on('click', function () {
             var scheme = $m.find('.eve-auto-scheme').val();
             var base = $m.find('.eve-auto-base').val().trim();
             var overwrite = $m.find('.eve-auto-overwrite').is(':checked');
+            var skipLan = $m.find('.eve-st-skiplan').is(':checked');
             var seqIdx = 0;
+            var filled = 0;
+            var skipped = 0;
             $m.find('#eve-tab-links tr[data-link-key]').each(function () {
                 var $sub = $(this).find('.eve-ip-subnet');
                 if ($sub.val().trim() && !overwrite) { seqIdx++; return; }
+                if (skipLan && $(this).attr('data-is-lan') === '1') { skipped++; return; }
                 var sug;
                 if (scheme === 'rpair') {
                     sug = suggestRouterPairSubnet($(this).attr('data-left-name'), $(this).attr('data-right-name'), seqIdx);
@@ -2192,9 +2442,11 @@
                 $(this).find('.eve-ip-left').val(sug.a);
                 $(this).find('.eve-ip-right').val(sug.b);
                 seqIdx++;
+                filled++;
             });
             $m.find('.eve-tabs button[data-tab="eve-tab-links"]').click();
-            notify('info', 'Subnets auto-filled. Click Save All Changes to apply.');
+            var extra = skipped > 0 ? (' (skipped ' + skipped + ' LAN/switch link(s))') : '';
+            notify('info', 'Auto-filled ' + filled + ' link(s)' + extra + '. Click Save All Changes to apply.');
         });
 
         $m.find('.eve-ip-save-all').on('click', function () {

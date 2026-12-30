@@ -69,8 +69,16 @@ body:not(.eve-style-darkpill) #lab-viewport .eve-host-ip {
     border: none !important;
     padding: 0 !important;
     z-index: 1030 !important;
-    cursor: pointer;
+    cursor: grab;
     pointer-events: auto;
+    user-select: none;
+}
+
+#lab-viewport .eve-subnet-overlay.eve-dragging,
+#lab-viewport .eve-node-notes.eve-dragging {
+    cursor: grabbing !important;
+    z-index: 2050 !important;
+    user-select: none;
 }
 
 #lab-viewport .eve-subnet-overlay:hover {
@@ -147,9 +155,12 @@ body:not(.eve-style-darkpill) #lab-viewport .eve-subnet-overlay:hover .eve-subne
     font-size: var(--eve-label-size, 12px);
     line-height: 1.38;
     white-space: pre;
-    cursor: pointer;
+    cursor: grab;
+    margin-left: var(--eve-note-dx, 0px);
+    margin-top: var(--eve-note-dy, 0px);
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
     pointer-events: auto;
+    user-select: none;
 }
 
 #lab-viewport .eve-node-notes:hover {
@@ -911,4 +922,43 @@ body:not(.eve-style-darkpill) #lab-viewport .eve-node-notes {
     color: #6b7280;
     font-weight: 700;
     padding: 0 4px;
+}
+
+.eve-studio-modal .eve-table-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+.eve-studio-modal .eve-lan-tag {
+    display: inline-block;
+    margin-left: 5px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: #fef3c7;
+    border: 1px solid #fcd34d;
+    color: #92400e;
+    font-size: 10.5px;
+    font-weight: 700;
+    vertical-align: middle;
+}
+
+.eve-studio-modal .eve-row-clear {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: #9ca3af;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1;
+    padding: 2px 7px;
+    cursor: pointer;
+}
+
+.eve-studio-modal .eve-row-clear:hover {
+    color: #dc2626;
+    background: #fef2f2;
+    border-color: #fecaca;
 }
