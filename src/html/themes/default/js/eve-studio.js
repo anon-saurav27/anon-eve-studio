@@ -19,6 +19,7 @@
             showNodeNotes: true,
             showEmptyHints: true,
             skipLanAutoIp: true,
+            lanAutoMode: 'private-lan',
             fontSize: 12
         },
         links: {},
@@ -44,6 +45,10 @@
             Object.keys(DEFAULT_PLAN.style).forEach(function (k) {
                 if (k === 'fontSize') {
                     plan.style.fontSize = clampFontSize(raw.style.fontSize);
+                } else if (k === 'lanAutoMode') {
+                    if (raw.style.lanAutoMode === 'private-lan' || raw.style.lanAutoMode === 'skip') {
+                        plan.style.lanAutoMode = raw.style.lanAutoMode;
+                    }
                 } else if (typeof raw.style[k] === 'boolean') {
                     plan.style[k] = raw.style[k];
                 }
@@ -361,6 +366,224 @@
     }
 
     // ---------------------------------------------------------------------
+    // Shared Private LAN (192.168.x.0/24) Broadcast-Domain Auto-IP Engine
+    // One private /24 per L2 switch LAN: gateway .1 on router, host IPs on
+    // PCs (with default gateway), blank on L2 switchports, single subnet pill.
+    // ---------------------------------------------------------------------
+    function computeLanAssignments(topology, nodes, existingLinks) {
+        topology = topology || [];
+        nodes = nodes || {};
+        existingLinks = existingLinks || {};
+
+        var usedThirdOctets = {};
+        Object.keys(existingLinks).forEach(function (k) {
+            var sub = existingLinks[k] && existingLinks[k].subnet;
+            if (!sub) return;
+            var m = String(sub).match(/^192\.168\.(\d{1,3})\./);
+            if (m) usedThirdOctets[parseInt(m[1], 10)] = true;
+        });
+
+        function allocPrivateOctet(preferredNum) {
+            if (preferredNum !== null && preferredNum >= 1 && preferredNum <= 254 && !usedThirdOctets[preferredNum]) {
+                usedThirdOctets[preferredNum] = true;
+                return preferredNum;
+            }
+            for (var oct = 10; oct <= 254; oct++) {
+                if (!usedThirdOctets[oct]) {
+                    usedThirdOctets[oct] = true;
+                    return oct;
+                }
+            }
+            for (var oct2 = 1; oct2 <= 9; oct2++) {
+                if (!usedThirdOctets[oct2]) {
+                    usedThirdOctets[oct2] = true;
+                    return oct2;
+                }
+            }
+            return 100;
+        }
+
+        function nodeRefId(ref) {
+            return String(ref || '').replace(/^node/, '');
+        }
+        function isNodeRef(type, ref) {
+            return (type === 'node') || (String(ref || '').indexOf('node') === 0);
+        }
+
+        // Build adjacency among switch nodes for BFS broadcast-domain grouping
+        var switchAdj = {};
+        var switchIds = {};
+        Object.keys(nodes).forEach(function (nid) {
+            if (classifyNodeRole(nodes[nid]) === 'switch') {
+                switchIds[String(nid)] = true;
+                switchAdj[String(nid)] = [];
+            }
+        });
+
+        topology.forEach(function (link) {
+            if (!isNodeRef(link.source_type, link.source) || !isNodeRef(link.destination_type, link.destination)) return;
+            var sId = nodeRefId(link.source);
+            var dId = nodeRefId(link.destination);
+            if (switchIds[sId] && switchIds[dId]) {
+                switchAdj[sId].push(dId);
+                switchAdj[dId].push(sId);
+            }
+        });
+
+        var visitedSw = {};
+        var assignments = {};
+        var handledKeys = {};
+        var lanCount = 0;
+
+        function assignDomain(swSet, routerLinks, hostLinks) {
+            if (routerLinks.length === 0 && hostLinks.length === 0) return;
+
+            // Prefer first gateway router's number for 192.168.<R>.0/24
+            var preferredOct = null;
+            if (routerLinks.length > 0) {
+                var rNode = nodes[routerLinks[0].routerId];
+                var rNum = extractNodeNumber(rNode && rNode.name);
+                if (rNum !== null && rNum >= 1 && rNum <= 254) preferredOct = rNum;
+            }
+            var oct = allocPrivateOctet(preferredOct);
+            var subnet = '192.168.' + oct + '.0/24';
+            var gatewayIp = routerLinks.length > 0 ? ('192.168.' + oct + '.1') : '';
+            var usedHosts = {};
+            var pillPlaced = false;
+            lanCount++;
+
+            // Sort links deterministically by node name
+            routerLinks.sort(function (x, y) {
+                return naturalCompare(nodes[x.routerId] && nodes[x.routerId].name, nodes[y.routerId] && nodes[y.routerId].name);
+            });
+            hostLinks.sort(function (x, y) {
+                return naturalCompare(nodes[x.hostId] && nodes[x.hostId].name, nodes[y.hostId] && nodes[y.hostId].name);
+            });
+
+            // 1. Gateway router(s) <-> switch
+            var nextGw = 1;
+            routerLinks.forEach(function (rl) {
+                if (usedHosts[nextGw]) {
+                    while (usedHosts[nextGw] && nextGw < 254) nextGw++;
+                }
+                usedHosts[nextGw] = true;
+                var entry = { subnet: subnet };
+                entry[rl.routerField] = '.' + nextGw;
+                entry[rl.switchField] = '';
+                entry.hidePill = pillPlaced;
+                pillPlaced = true;
+                assignments[rl.key] = entry;
+                handledKeys[rl.key] = true;
+                nextGw++;
+            });
+
+            // 2. Switch <-> Host (PC / VPCS) sharing the exact same private /24
+            var nextHost = 10;
+            hostLinks.forEach(function (hl) {
+                var hNode = nodes[hl.hostId];
+                var hNum = extractNodeNumber(hNode && hNode.name);
+                var hostOct;
+                if (hNum !== null && hNum >= 2 && hNum <= 254 && !usedHosts[hNum]) {
+                    hostOct = hNum;
+                } else {
+                    while (usedHosts[nextHost] && nextHost < 254) nextHost++;
+                    hostOct = nextHost;
+                }
+                usedHosts[hostOct] = true;
+                var entry = { subnet: subnet };
+                entry[hl.hostField] = '.' + hostOct;
+                entry[hl.switchField] = '';
+                if (gatewayIp) entry.gateway = gatewayIp;
+                entry.hidePill = pillPlaced;
+                pillPlaced = true;
+                assignments[hl.key] = entry;
+                handledKeys[hl.key] = true;
+            });
+        }
+
+        // Case A: Switch-based L2 broadcast domains (BFS over connected switches)
+        Object.keys(switchIds).sort(function (a, b) {
+            return naturalCompare(nodes[a] && nodes[a].name, nodes[b] && nodes[b].name);
+        }).forEach(function (startSw) {
+            if (visitedSw[startSw]) return;
+            var swSet = {};
+            var q = [startSw];
+            visitedSw[startSw] = true;
+            swSet[startSw] = true;
+            while (q.length > 0) {
+                var cur = q.shift();
+                (switchAdj[cur] || []).forEach(function (nbr) {
+                    if (!visitedSw[nbr]) {
+                        visitedSw[nbr] = true;
+                        swSet[nbr] = true;
+                        q.push(nbr);
+                    }
+                });
+            }
+
+            var routerLinks = [];
+            var hostLinks = [];
+            topology.forEach(function (link) {
+                if (!isNodeRef(link.source_type, link.source) || !isNodeRef(link.destination_type, link.destination)) return;
+                var key = makeLinkKey(link);
+                var sId = nodeRefId(link.source);
+                var dId = nodeRefId(link.destination);
+                var sIn = !!swSet[sId];
+                var dIn = !!swSet[dId];
+                if (sIn && dIn) {
+                    handledKeys[key] = true; // switch-to-switch trunk: leave unlabeled
+                    return;
+                }
+                if (!sIn && !dIn) return;
+                var swField = sIn ? 'a' : 'b';
+                var peerId = sIn ? dId : sId;
+                var peerField = sIn ? 'b' : 'a';
+                var peerRole = classifyNodeRole(nodes[peerId]);
+                if (peerRole === 'router') {
+                    routerLinks.push({ key: key, routerId: peerId, routerField: peerField, switchField: swField });
+                } else if (peerRole === 'host') {
+                    hostLinks.push({ key: key, hostId: peerId, hostField: peerField, switchField: swField });
+                }
+            });
+
+            assignDomain(swSet, routerLinks, hostLinks);
+        });
+
+        // Case B: Direct Router <-> Host links (no switch in between)
+        topology.forEach(function (link) {
+            var key = makeLinkKey(link);
+            if (handledKeys[key]) return;
+            if (!isNodeRef(link.source_type, link.source) || !isNodeRef(link.destination_type, link.destination)) return;
+            var sId = nodeRefId(link.source);
+            var dId = nodeRefId(link.destination);
+            var sRole = classifyNodeRole(nodes[sId]);
+            var dRole = classifyNodeRole(nodes[dId]);
+            if ((sRole === 'router' && dRole === 'host') || (sRole === 'host' && dRole === 'router')) {
+                var rId = sRole === 'router' ? sId : dId;
+                var rField = sRole === 'router' ? 'a' : 'b';
+                var hId = sRole === 'host' ? sId : dId;
+                var hField = sRole === 'host' ? 'a' : 'b';
+                var rNum = extractNodeNumber(nodes[rId] && nodes[rId].name);
+                var oct = allocPrivateOctet((rNum !== null && rNum >= 1 && rNum <= 254) ? rNum : null);
+                var hNum = extractNodeNumber(nodes[hId] && nodes[hId].name);
+                var hostOct = (hNum !== null && hNum >= 2 && hNum <= 254) ? hNum : 10;
+                var entry = {
+                    subnet: '192.168.' + oct + '.0/24',
+                    gateway: '192.168.' + oct + '.1',
+                    hidePill: false
+                };
+                entry[rField] = '.1';
+                entry[hField] = '.' + hostOct;
+                assignments[key] = entry;
+                handledKeys[key] = true;
+                lanCount++;
+            }
+        });
+
+        return { assignments: assignments, lanCount: lanCount };
+    }
+
+    // ---------------------------------------------------------------------
     // Crossing Avoidance & Automatic Pill De-Overlap
     // ---------------------------------------------------------------------
     function segmentIntersection(p1, p2, p3, p4) {
@@ -586,26 +809,32 @@
             if (!info) return;
 
             if (link.source === nodeKey) {
+                var rawA = (cfg.a === undefined || cfg.a === null) ? '' : String(cfg.a).trim();
+                if (rawA === '') return;
                 var peerId = String(link.destination || '').replace('node', '');
                 var peerName = (link.destination_type === 'node' && nodes[peerId]) ? nodes[peerId].name : link.destination;
                 list.push({
                     iface: link.source_label,
                     subnet: info.cidr,
-                    ip: resolveEndpointIp(cfg.subnet, cfg.a),
+                    ip: resolveEndpointIp(cfg.subnet, rawA),
                     prefix: info.prefix,
                     mask: info.maskStr,
+                    gateway: cfg.gateway || '',
                     peer: peerName,
                     peerIface: link.destination_label || ''
                 });
             } else if (link.destination === nodeKey) {
+                var rawB = (cfg.b === undefined || cfg.b === null) ? '' : String(cfg.b).trim();
+                if (rawB === '') return;
                 var peerId2 = String(link.source || '').replace('node', '');
                 var peerName2 = (link.source_type === 'node' && nodes[peerId2]) ? nodes[peerId2].name : link.source;
                 list.push({
                     iface: link.destination_label,
                     subnet: info.cidr,
-                    ip: resolveEndpointIp(cfg.subnet, cfg.b),
+                    ip: resolveEndpointIp(cfg.subnet, rawB),
                     prefix: info.prefix,
                     mask: info.maskStr,
+                    gateway: cfg.gateway || '',
                     peer: peerName2,
                     peerIface: link.source_label || ''
                 });
@@ -626,7 +855,9 @@
         if (os === 'vpcs') {
             lines.push('set pcname ' + node.name);
             if (ifaces.length > 0) {
-                lines.push('ip ' + ifaces[0].ip + '/' + ifaces[0].prefix);
+                var vpLine = 'ip ' + ifaces[0].ip + '/' + ifaces[0].prefix;
+                if (ifaces[0].gateway) vpLine += ' ' + ifaces[0].gateway;
+                lines.push(vpLine);
             }
             lines.push('save');
             return lines.join('\n');
@@ -634,10 +865,13 @@
 
         if (os === 'linux') {
             lines.push('# ' + node.name + ' (Linux iproute2)');
+            var linuxGw = '';
             ifaces.forEach(function (it) {
                 lines.push('sudo ip addr add ' + it.ip + '/' + it.prefix + ' dev ' + it.iface);
                 lines.push('sudo ip link set ' + it.iface + ' up');
+                if (!linuxGw && it.gateway) linuxGw = it.gateway;
             });
+            if (linuxGw) lines.push('sudo ip route replace default via ' + linuxGw);
             loopbacks.forEach(function (lb) {
                 lines.push('sudo ip addr add ' + lb.ip + '/' + lb.prefix + ' dev lo');
             });
@@ -869,7 +1103,7 @@
             var key = makeLinkKey(link);
             svg.push('<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="' + (link.type === 'serial' ? '#eab308' : wireEth) + '" stroke-width="2.5"/>');
             items.push({ link: link, key: key, p1: p1, p2: p2 });
-            if (plan.links[key] && plan.links[key].subnet && plan.style.showSubnets) {
+            if (plan.links[key] && plan.links[key].subnet && !plan.links[key].hidePill && plan.style.showSubnets) {
                 segments.push({ key: key, p1: p1, p2: p2 });
             }
         });
@@ -895,15 +1129,15 @@
             var sTxt = link.source_label || '';
             var dTxt = link.destination_label || '';
             if (cfg && cfg.subnet && plan.style.showHostIps) {
-                var aShort = shortIpLabel(resolveEndpointIp(cfg.subnet, cfg.a), cfg.a);
-                var bShort = shortIpLabel(resolveEndpointIp(cfg.subnet, cfg.b), cfg.b);
+                var aShort = (cfg.a && String(cfg.a).trim() !== '') ? shortIpLabel(resolveEndpointIp(cfg.subnet, cfg.a), cfg.a) : '';
+                var bShort = (cfg.b && String(cfg.b).trim() !== '') ? shortIpLabel(resolveEndpointIp(cfg.subnet, cfg.b), cfg.b) : '';
                 if (sTxt && aShort) sTxt += ' ' + aShort;
                 if (dTxt && bShort) dTxt += ' ' + bShort;
             }
             drawIfaceBadge(0.2, sTxt);
             if (dTxt) drawIfaceBadge(0.8, dTxt);
 
-            if (cfg && cfg.subnet && plan.style.showSubnets) {
+            if (cfg && cfg.subnet && !cfg.hidePill && plan.style.showSubnets) {
                 var loc = autoLocs[key] !== undefined ? autoLocs[key] : 0.5;
                 var offX = (typeof cfg.dx === 'number' && isFinite(cfg.dx)) ? cfg.dx : 0;
                 var offY = (typeof cfg.dy === 'number' && isFinite(cfg.dy)) ? cfg.dy : 0;
@@ -1181,6 +1415,7 @@
         makeLinkKey: makeLinkKey,
         classifyNodeRole: classifyNodeRole,
         isLanLink: isLanLink,
+        computeLanAssignments: computeLanAssignments,
         computeAutoPillLocations: computeAutoPillLocations,
         getNodeLoopbacks: getNodeLoopbacks,
         formatNodeLoopbacksText: formatNodeLoopbacksText,
@@ -1412,8 +1647,8 @@
             var baseName = isSrc ? (link.source_label || '') : (link.destination_label || '');
             if (!baseName) return;
             if (cfg && cfg.subnet && state.plan.style.showHostIps) {
-                var fullIp = resolveEndpointIp(cfg.subnet, isSrc ? cfg.a : cfg.b);
-                var shortTxt = shortIpLabel(fullIp, isSrc ? cfg.a : cfg.b);
+                var rawEnd = isSrc ? cfg.a : cfg.b;
+                var shortTxt = (rawEnd && String(rawEnd).trim() !== '') ? shortIpLabel(resolveEndpointIp(cfg.subnet, rawEnd), rawEnd) : '';
                 if (shortTxt) {
                     ov.setLabel(escapeXml(baseName) + ' <span class="eve-host-ip">' + escapeXml(shortTxt) + '</span>');
                 } else {
@@ -1500,7 +1735,8 @@
         if (!window.lab_topology || !window.lab_topology.getAllConnections) return;
 
         var editable = canEditTopology();
-        var skipLan = !!state.plan.style.skipLanAutoIp;
+        var lanMode = state.plan.style.lanAutoMode || 'private-lan';
+        var skipLan = (lanMode === 'skip');
         var conns = window.lab_topology.getAllConnections();
         var segments = [];
 
@@ -1513,7 +1749,7 @@
             var c2 = getElementCenter($(conn.target));
             var cfg = (state.plan.links && state.plan.links[key]) || null;
             var hideEmpty = skipLan && isLanLink(link, state.nodes);
-            var showPill = (cfg && cfg.subnet && state.plan.style.showSubnets) || ((!cfg || !cfg.subnet) && state.plan.style.showEmptyHints && editable && !hideEmpty);
+            var showPill = (cfg && cfg.subnet && !cfg.hidePill && state.plan.style.showSubnets) || ((!cfg || !cfg.subnet) && state.plan.style.showEmptyHints && editable && !hideEmpty);
             if (c1 && c2 && showPill) {
                 segments.push({ key: key, p1: c1, p2: c2 });
             }
@@ -1532,7 +1768,7 @@
             try { conn.removeOverlay('eveSubnetOverlay'); } catch (e) {}
 
             var overlayLabel = '';
-            if (cfg && cfg.subnet && state.plan.style.showSubnets) {
+            if (cfg && cfg.subnet && !cfg.hidePill && state.plan.style.showSubnets) {
                 overlayLabel = '<span class="eve-subnet-pill-inner">' + escapeXml(cfg.subnet) + '</span>';
             } else if ((!cfg || !cfg.subnet) && state.plan.style.showEmptyHints && editable && !hideEmpty) {
                 overlayLabel = '<span class="eve-subnet-pill-inner eve-empty-pill">+ IP</span>';
@@ -1613,18 +1849,21 @@
     }
 
     function autoAssignAllEmpty() {
-        var count = 0;
+        var rCount = 0;
+        var lanAssigned = 0;
         var skipped = 0;
         var seqIdx = 0;
-        var skipLan = !!state.plan.style.skipLanAutoIp;
+        var lanMode = state.plan.style.lanAutoMode || 'private-lan';
+
+        // 1. Transit Router-to-Router links (never 192.168.x.0/24)
         getSortedLinks(state.topology, state.nodes).forEach(function (row) {
             var key = makeLinkKey(row.link);
             if (state.plan.links && state.plan.links[key] && state.plan.links[key].subnet) {
                 seqIdx++;
                 return;
             }
-            if (skipLan && isLanLink(row.link, state.nodes)) {
-                skipped++;
+            if (isLanLink(row.link, state.nodes)) {
+                if (lanMode === 'skip') skipped++;
                 return;
             }
             var sug = suggestRouterPairSubnet(row.ord.left.name, row.ord.right.name, seqIdx);
@@ -1632,18 +1871,34 @@
             entry[row.ord.left.field] = sug.a;
             entry[row.ord.right.field] = sug.b;
             state.plan.links[key] = entry;
-            count++;
+            rCount++;
             seqIdx++;
         });
-        if (count === 0) {
+
+        // 2. Shared Private LAN subnets (192.168.x.0/24 ONLY for LAN domains)
+        var lanDomains = 0;
+        if (lanMode === 'private-lan') {
+            var lanRes = computeLanAssignments(state.topology, state.nodes, state.plan.links);
+            lanDomains = lanRes.lanCount;
+            Object.keys(lanRes.assignments).forEach(function (key) {
+                if (state.plan.links && state.plan.links[key] && state.plan.links[key].subnet) return;
+                state.plan.links[key] = lanRes.assignments[key];
+                lanAssigned++;
+            });
+        }
+
+        if (rCount === 0 && lanAssigned === 0) {
             notify('info', skipped > 0
-                ? ('All router links already have subnets (skipped ' + skipped + ' LAN/switch link(s)). Open IP Planner to edit or turn off "Skip LAN".')
+                ? ('All router links already have subnets (skipped ' + skipped + ' LAN link(s)).')
                 : 'All links already have subnets. Open IP Planner to edit or overwrite.');
             return;
         }
         saveIpPlan(state.plan).done(function () {
-            var extra = skipped > 0 ? (' (skipped ' + skipped + ' LAN/switch link(s))') : '';
-            notify('success', 'Auto-assigned ' + count + ' router link subnet(s)' + extra + '.');
+            var parts = [];
+            if (rCount > 0) parts.push(rCount + ' transit link(s)');
+            if (lanAssigned > 0) parts.push(lanDomains + ' shared private LAN(s) (192.168.x.0/24)');
+            if (skipped > 0) parts.push('skipped ' + skipped + ' LAN link(s)');
+            notify('success', 'Auto-assigned ' + parts.join(' + ') + '.');
         }).fail(function (msg) {
             notify('danger', String(msg));
         });
@@ -1741,6 +1996,9 @@
                             '<span class="eve-pop-pos-val">' + (hasManualPos ? (initPosPct + '%') : 'Auto') + '</span>' +
                             '<button type="button" class="eve-btn-pos-auto">Auto</button>' +
                         '</div>' +
+                        '<label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-weight:500;cursor:pointer;">' +
+                            '<input type="checkbox" class="eve-pop-hidepill"' + (existing.hidePill ? ' checked' : '') + '/> Hide cable pill (shared LAN)' +
+                        '</label>' +
                     '</div>' +
                 '</div>' +
                 '<div class="eve-pop-actions">' +
@@ -1887,9 +2145,20 @@
             } else {
                 var info = parseCidr(sub);
                 var ep = defaultHostEndpoints(info.cidr);
+                var lVal = $left.val().trim();
+                var rVal = $right.val().trim();
                 var entry = { subnet: info.cidr };
-                entry[ord.left.field] = $left.val().trim() || ep.aShort;
-                entry[ord.right.field] = $right.val().trim() || ep.bShort;
+                if (!lVal && !rVal) {
+                    var lRole = ord.left.isNode ? classifyNodeRole(state.nodes[ord.left.id]) : 'router';
+                    var rRole = ord.right.isNode ? classifyNodeRole(state.nodes[ord.right.id]) : 'router';
+                    entry[ord.left.field] = (lRole === 'switch') ? '' : ep.aShort;
+                    entry[ord.right.field] = (rRole === 'switch') ? '' : ep.bShort;
+                } else {
+                    entry[ord.left.field] = lVal;
+                    entry[ord.right.field] = rVal;
+                }
+                if ($pop.find('.eve-pop-hidepill').is(':checked')) entry.hidePill = true;
+                if (existing && existing.gateway) entry.gateway = existing.gateway;
                 if (manualPos !== null) {
                     entry.pos = Math.round(manualPos * 100) / 100;
                 }
@@ -2160,21 +2429,28 @@
                             '<div class="eve-panel">' +
                                 '<h5>Auto-Assign Link Subnets</h5>' +
                                 '<div class="row">' +
-                                    '<div class="col-sm-5 form-group">' +
-                                        '<label>Scheme</label>' +
+                                    '<div class="col-sm-4 form-group">' +
+                                        '<label>Transit Scheme (Router&ndash;Router)</label>' +
                                         '<select class="form-control eve-auto-scheme">' +
-                                            '<option value="rpair">Router-Pair /24 (e.g. R1&ndash;R8 &rarr; 18.1.1.0/24)</option>' +
+                                            '<option value="rpair">Router-Pair /24 (e.g. R1&ndash;R3 &rarr; 13.1.1.0/24)</option>' +
                                             '<option value="seq30">Sequential /30 (from Base CIDR)</option>' +
                                             '<option value="seq24">Sequential /24 (from Base CIDR)</option>' +
+                                        '</select>' +
+                                    '</div>' +
+                                    '<div class="col-sm-4 form-group">' +
+                                        '<label>LAN Networks (Switch / PC)</label>' +
+                                        '<select class="form-control eve-st-lanmode">' +
+                                            '<option value="private-lan"' + ((st.lanAutoMode || 'private-lan') === 'private-lan' ? ' selected' : '') + '>Shared Private LAN (192.168.x.0/24)</option>' +
+                                            '<option value="skip"' + (st.lanAutoMode === 'skip' ? ' selected' : '') + '>Skip LAN / Switch Links</option>' +
                                         '</select>' +
                                     '</div>' +
                                     '<div class="col-sm-4 form-group">' +
                                         '<label>Base CIDR (for sequential)</label>' +
                                         '<input type="text" class="form-control eve-mono eve-auto-base" value="10.0.0.0/30"/>' +
                                     '</div>' +
-                                    '<div class="col-sm-3 form-group" style="padding-top:26px;">' +
-                                        '<label style="font-weight:500;cursor:pointer;"><input type="checkbox" class="eve-auto-overwrite"/> Overwrite existing</label>' +
-                                    '</div>' +
+                                '</div>' +
+                                '<div style="margin-bottom:10px;">' +
+                                    '<label style="font-weight:500;cursor:pointer;"><input type="checkbox" class="eve-auto-overwrite"/> Overwrite existing subnets</label>' +
                                 '</div>' +
                                 '<button type="button" class="btn eve-btn-primary eve-auto-apply">Auto-Fill Subnets</button>' +
                             '</div>' +
@@ -2196,7 +2472,6 @@
                                     '<label class="eve-toggle-item"><input type="checkbox" class="eve-st-rotate"' + (st.rotatePills ? ' checked' : '') + '/> Rotate Pills Along Cables</label>' +
                                     '<label class="eve-toggle-item"><input type="checkbox" class="eve-st-notes"' + (st.showNodeNotes ? ' checked' : '') + '/> Show Node Loopback Labels</label>' +
                                     '<label class="eve-toggle-item"><input type="checkbox" class="eve-st-hints"' + (st.showEmptyHints ? ' checked' : '') + '/> Show + IP Hint on Unlabeled Links</label>' +
-                                    '<label class="eve-toggle-item"><input type="checkbox" class="eve-st-skiplan"' + (st.skipLanAutoIp ? ' checked' : '') + '/> Skip L2 Switch / PC (LAN) Links in Auto-IP</label>' +
                                 '</div>' +
                             '</div>' +
                         '</div>' +
@@ -2306,14 +2581,16 @@
                 if (sub) {
                     var info = parseCidr(sub);
                     var normalized = info ? info.cidr : sub;
-                    var ep = defaultHostEndpoints(normalized);
                     var entry = { subnet: normalized };
-                    entry[lf] = lval || ep.aShort;
-                    entry[rf] = rval || ep.bShort;
-                    if (state.plan.links[key]) {
-                        if (typeof state.plan.links[key].pos === 'number') entry.pos = state.plan.links[key].pos;
-                        if (typeof state.plan.links[key].dx === 'number') entry.dx = state.plan.links[key].dx;
-                        if (typeof state.plan.links[key].dy === 'number') entry.dy = state.plan.links[key].dy;
+                    entry[lf] = lval;
+                    entry[rf] = rval;
+                    var oldLink = state.plan.links[key];
+                    if (oldLink) {
+                        if (typeof oldLink.pos === 'number') entry.pos = oldLink.pos;
+                        if (typeof oldLink.dx === 'number') entry.dx = oldLink.dx;
+                        if (typeof oldLink.dy === 'number') entry.dy = oldLink.dy;
+                        if (oldLink.hidePill) entry.hidePill = true;
+                        if (oldLink.gateway) entry.gateway = oldLink.gateway;
                     }
                     draft.links[key] = entry;
                 }
@@ -2342,7 +2619,8 @@
                 rotatePills: $m.find('.eve-st-rotate').is(':checked'),
                 showNodeNotes: $m.find('.eve-st-notes').is(':checked'),
                 showEmptyHints: $m.find('.eve-st-hints').is(':checked'),
-                skipLanAutoIp: $m.find('.eve-st-skiplan').is(':checked'),
+                lanAutoMode: $m.find('.eve-st-lanmode').val() || 'private-lan',
+                skipLanAutoIp: ($m.find('.eve-st-lanmode').val() === 'skip'),
                 fontSize: clampFontSize($m.find('.eve-fs-range').val())
             };
             return draft;
@@ -2422,31 +2700,74 @@
             var scheme = $m.find('.eve-auto-scheme').val();
             var base = $m.find('.eve-auto-base').val().trim();
             var overwrite = $m.find('.eve-auto-overwrite').is(':checked');
-            var skipLan = $m.find('.eve-st-skiplan').is(':checked');
+            var lanMode = $m.find('.eve-st-lanmode').val() || 'private-lan';
             var seqIdx = 0;
             var filled = 0;
             var skipped = 0;
+
+            var existingDraftLinks = {};
+            if (!overwrite) {
+                $m.find('#eve-tab-links tr[data-link-key]').each(function () {
+                    var k = $(this).attr('data-link-key');
+                    var s = $(this).find('.eve-ip-subnet').val().trim();
+                    if (s) existingDraftLinks[k] = { subnet: s };
+                });
+            }
+
+            var lanRes = (lanMode === 'private-lan')
+                ? computeLanAssignments(state.topology, state.nodes, existingDraftLinks)
+                : { assignments: {}, lanCount: 0 };
+            var lanFilled = 0;
+
             $m.find('#eve-tab-links tr[data-link-key]').each(function () {
-                var $sub = $(this).find('.eve-ip-subnet');
+                var $tr = $(this);
+                var key = $tr.attr('data-link-key');
+                var lf = $tr.attr('data-left-field');
+                var rf = $tr.attr('data-right-field');
+                var $sub = $tr.find('.eve-ip-subnet');
                 if ($sub.val().trim() && !overwrite) { seqIdx++; return; }
-                if (skipLan && $(this).attr('data-is-lan') === '1') { skipped++; return; }
+
+                if ($tr.attr('data-is-lan') === '1') {
+                    if (lanMode === 'private-lan' && lanRes.assignments[key]) {
+                        var le = lanRes.assignments[key];
+                        $sub.val(le.subnet);
+                        $tr.find('.eve-ip-left').val(le[lf] !== undefined ? le[lf] : '');
+                        $tr.find('.eve-ip-right').val(le[rf] !== undefined ? le[rf] : '');
+                        if (!state.plan.links[key]) state.plan.links[key] = {};
+                        state.plan.links[key].hidePill = !!le.hidePill;
+                        if (le.gateway) state.plan.links[key].gateway = le.gateway;
+                        else delete state.plan.links[key].gateway;
+                        lanFilled++;
+                    } else {
+                        skipped++;
+                    }
+                    return;
+                }
+
                 var sug;
                 if (scheme === 'rpair') {
-                    sug = suggestRouterPairSubnet($(this).attr('data-left-name'), $(this).attr('data-right-name'), seqIdx);
+                    sug = suggestRouterPairSubnet($tr.attr('data-left-name'), $tr.attr('data-right-name'), seqIdx);
                 } else if (scheme === 'seq24') {
                     sug = suggestSequentialSubnet(parseCidr(base) ? normalizeCidrForPrefix(base, 24) : '10.0.0.0/24', seqIdx);
                 } else {
                     sug = suggestSequentialSubnet(parseCidr(base) ? base : '10.0.0.0/30', seqIdx);
                 }
                 $sub.val(sug.subnet);
-                $(this).find('.eve-ip-left').val(sug.a);
-                $(this).find('.eve-ip-right').val(sug.b);
+                $tr.find('.eve-ip-left').val(sug.a);
+                $tr.find('.eve-ip-right').val(sug.b);
+                if (state.plan.links[key]) {
+                    delete state.plan.links[key].hidePill;
+                    delete state.plan.links[key].gateway;
+                }
                 seqIdx++;
                 filled++;
             });
             $m.find('.eve-tabs button[data-tab="eve-tab-links"]').click();
-            var extra = skipped > 0 ? (' (skipped ' + skipped + ' LAN/switch link(s))') : '';
-            notify('info', 'Auto-filled ' + filled + ' link(s)' + extra + '. Click Save All Changes to apply.');
+            var parts = [];
+            if (filled > 0) parts.push(filled + ' transit link(s)');
+            if (lanFilled > 0) parts.push(lanRes.lanCount + ' private LAN(s) (192.168.x.0/24)');
+            if (skipped > 0) parts.push('skipped ' + skipped + ' LAN link(s)');
+            notify('info', 'Auto-filled ' + (parts.length ? parts.join(' + ') : '0 links') + '. Click Save All Changes to apply.');
         });
 
         $m.find('.eve-ip-save-all').on('click', function () {

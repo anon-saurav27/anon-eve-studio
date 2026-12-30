@@ -156,8 +156,6 @@ body:not(.eve-style-darkpill) #lab-viewport .eve-subnet-overlay:hover .eve-subne
     line-height: 1.38;
     white-space: pre;
     cursor: grab;
-    margin-left: var(--eve-note-dx, 0px);
-    margin-top: var(--eve-note-dy, 0px);
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
     pointer-events: auto;
     user-select: none;
@@ -177,28 +175,28 @@ body:not(.eve-style-darkpill) #lab-viewport .eve-node-notes {
 #lab-viewport .eve-node-notes.pos-left {
     right: calc(100% + 8px);
     top: 50%;
-    transform: translateY(-50%);
+    transform: translate(var(--eve-note-dx, 0px), calc(-50% + var(--eve-note-dy, 0px)));
     text-align: right;
 }
 
 #lab-viewport .eve-node-notes.pos-right {
     left: calc(100% + 8px);
     top: 50%;
-    transform: translateY(-50%);
+    transform: translate(var(--eve-note-dx, 0px), calc(-50% + var(--eve-note-dy, 0px)));
     text-align: left;
 }
 
 #lab-viewport .eve-node-notes.pos-top {
     left: 50%;
     bottom: calc(100% + 6px);
-    transform: translateX(-50%);
+    transform: translate(calc(-50% + var(--eve-note-dx, 0px)), var(--eve-note-dy, 0px));
     text-align: center;
 }
 
 #lab-viewport .eve-node-notes.pos-bottom {
     left: 50%;
     top: calc(100% + 18px);
-    transform: translateX(-50%);
+    transform: translate(calc(-50% + var(--eve-note-dx, 0px)), var(--eve-note-dy, 0px));
     text-align: center;
 }
 
