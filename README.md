@@ -49,19 +49,22 @@ Watch the smooth HD walkthrough video: **[docs/demo.mp4](docs/demo.mp4)**
 
 ## Screenshots
 
-### Clean Arranged Topology (Dark Subnet Pills, Green Port Badges & Loopbacks)
+### Clean Arranged Topology (Routers, Firewall, L2 Switches, VPCs & Shared Private LANs)
 ![Clean EVE-NG Topology with IP Labels](docs/topology.png)
+
+### Live Ethernet Hot-Link (Connect Cables While Devices Are ON)
+![Live Ethernet Hot-Link Enabled on Running Nodes](docs/live-hotlink.png)
 
 ### Click Any Cable — Draggable Quick IP Box & Position Slider
 ![Draggable Quick IP Box](docs/quick-ip-box.png)
 
-### IP & Subnet Planner (All Links Ordered Smaller → Bigger)
+### IP & Subnet Planner (Canonical Ordering, LAN/Shared Tags & Bulk Clear)
 ![IP and Subnet Planner Links Tab](docs/ip-planner-links.png)
 
-### Structured Loopbacks per Device (`3x /24` & `/32` Router-ID)
+### Structured Loopbacks & Per-Device Role Override
 ![Device Loopbacks Tab](docs/ip-planner-loopbacks.png)
 
-### Auto-IP Schemes & Live Font Size Controls (`A−` / `A+`)
+### Auto-IP Schemes, Private LAN Prefix, `A−` / `A+` & Reset Positions
 ![Auto-IP and Display Controls](docs/ip-planner-auto.png)
 
 ### Ready-to-Paste Multi-Vendor CLI Config Generator
