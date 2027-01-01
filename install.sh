@@ -25,6 +25,12 @@ if [[ ! -d "/opt/unetlab/html" || ! -d "/opt/unetlab/wrappers" ]]; then
     exit 1
 fi
 
+EVE_VER="$(dpkg-query -W -f='${Version}\n' eve-ng 2>/dev/null || echo 'unknown')"
+echo "Detected EVE-NG package version: ${EVE_VER}"
+if [[ "$EVE_VER" != 6.2.* ]]; then
+    echo "WARNING: Tested on EVE-NG Community 6.2.x (detected: ${EVE_VER}). Dry-run patch checks will protect /opt/unetlab if anything differs."
+fi
+
 if ! command -v patch >/dev/null 2>&1; then
     echo "Installing 'patch' utility..."
     apt-get update -qq && apt-get install -y -qq patch
@@ -40,7 +46,15 @@ if [[ -n "$SCRIPT_DIR" && -d "$SCRIPT_DIR/patches" && -d "$SCRIPT_DIR/src" ]]; t
 else
     echo "Downloading ${REPO} (${BRANCH})..."
     FETCH_DIR="$(mktemp -d /tmp/anon-eve-dl.XXXXXX)"
-    curl -fsSL "https://codeload.github.com/${REPO}/tar.gz/refs/heads/${BRANCH}" -o "${FETCH_DIR}/repo.tar.gz"
+    TAR_URL="https://codeload.github.com/${REPO}/tar.gz/refs/heads/${BRANCH}"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$TAR_URL" -o "${FETCH_DIR}/repo.tar.gz"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "${FETCH_DIR}/repo.tar.gz" "$TAR_URL"
+    else
+        echo "ERROR: curl or wget is required to download anon-eve-studio." >&2
+        exit 1
+    fi
     tar -xzf "${FETCH_DIR}/repo.tar.gz" -C "$FETCH_DIR"
     PKG_DIR="$(find "$FETCH_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
 fi
@@ -67,11 +81,23 @@ TARGET_FILES=(
     "html/themes/default/js/functions.js"
 )
 
-echo "Staging target files from /opt/unetlab ..."
+echo "Staging clean target files ..."
+BACKUP_EXTRACT_DIR=""
+if [[ -f "$BACKUP" ]]; then
+    BACKUP_EXTRACT_DIR="$(mktemp -d /tmp/anon-eve-bak.XXXXXX)"
+    tar -xzf "$BACKUP" -C "$BACKUP_EXTRACT_DIR" "${TARGET_FILES[@]}" 2>/dev/null || true
+fi
 for rel in "${TARGET_FILES[@]}"; do
     mkdir -p "$STAGE/$(dirname "$rel")"
-    cp -a "/opt/unetlab/$rel" "$STAGE/$rel"
+    if [[ -n "$BACKUP_EXTRACT_DIR" && -f "$BACKUP_EXTRACT_DIR/$rel" ]]; then
+        cp -a "$BACKUP_EXTRACT_DIR/$rel" "$STAGE/$rel"
+    else
+        cp -a "/opt/unetlab/$rel" "$STAGE/$rel"
+    fi
 done
+if [[ -n "$BACKUP_EXTRACT_DIR" ]]; then
+    rm -rf "$BACKUP_EXTRACT_DIR"
+fi
 
 echo "Applying unified diffs ..."
 for pfile in "$PKG_DIR"/patches/*.patch; do

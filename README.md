@@ -23,6 +23,9 @@ Watch the smooth HD walkthrough video: **[docs/demo.mp4](docs/demo.mp4)**
    - Green port labels (`e0/0`, `e0/1`) stay on top of the lines so wires never cut through text.
    - Host IP hints (`.1`, `.2`, `.5`, `.6`) show which router gets which IP.
    - If two cables cross in an **X**, the subnet labels automatically move aside so they stay readable.
+   - **Drag any subnet pill or loopback label in any direction (360°)** to place it cleanly anywhere on your diagram, or click **Reset Dragged Positions** to snap them back.
+   - **Smart LAN Auto-IP:** automatically detects L2 switches and assigns **one shared private subnet** (`192.168.x.0/24`, `10.x.0.0/24`, or `172.16.x.0/24`) per switch broadcast domain, keeps L2 switchports clean, and adds automatic default gateways for VPCS/Linux hosts. Override any device's role (**Router / L2 Switch / Host**) in **Loopbacks** if you run an L3 switch or Linux router.
+   - **Bulk Clear tools:** clear a single link, selected rows, LAN/switch IPs only, or all IPs in one click.
    - Add **Loopback / LAN subnets** next to any device (for example `10.1.1.0/24`, `1.1.1.1/32`).
    - Change label text size anytime with **`A−`** / **`A+`** (`9px`–`20px`).
 
@@ -112,7 +115,9 @@ sudo bash install.sh
 | **Assign IPs automatically to all cables** | Click **`Auto-IP`** in the top-right bar. It fills every unlabeled link (example: `R1 ↔ R8` gets `18.1.1.0/24` with `.1` on R1 and `.8` on R8). |
 | **Assign or change ONE cable's IP** | **Click** any **`+ IP`** pill, **green port badge**, or **cable line**. Type a subnet (like `10.1.1.0/30`), then press **`Enter`**. |
 | **Move the IP box out of your way** | Grab the dark header bar (**`⋮⋮ R1 e0/2 ↔ R8 e0/0`**) and **drag it** anywhere on screen. |
-| **Slide a subnet label on a crossing cable** | Inside the IP box, drag the **Label Position** slider (`25%`–`75%`) or click **`Auto`**. |
+| **Slide or drag a subnet label / loopback** | Grab any **subnet pill** or **loopback label** on the topology and **drag it 360°** anywhere. Or use the **Label Position** slider inside the IP box. Click **IP Planner → Auto-IP & Display → Reset Dragged Positions** to snap everything back. |
+| **Clear IPs quickly** | In **IP Planner → Links & Subnets**, use the row **`×`** button, **`Clear Selected`**, **`Clear LAN / Switch IPs`**, or **`Clear All IPs`**. |
+| **Change LAN prefix or override device role** | In **Auto-IP & Display**, pick **`192.168.x.0/24`**, **`10.x.0.0/24`**, or **`172.16.x.0/24`** (or skip LANs). In **Loopbacks**, change any node's **Role** dropdown (`Router` / `L2 Switch` / `Host / PC`). |
 | **Make IP / port text bigger or smaller** | Click **`A+`** or **`A−`** in the top-right bar. |
 | **Hide `+ IP` placeholders on empty cables** | Click the **`+ IP`** button in the top-right bar to toggle them on or off. |
 | **Add Loopbacks (like `10.1.1.0/24` or `1.1.1.1/32`)** | Right-click a router → **Edit Loopbacks / LANs** (or open **IP Planner → Loopbacks**). Use **`3x /24`** or **`/32 ID`** buttons for one-click filling. |

@@ -943,6 +943,19 @@ body:not(.eve-style-darkpill) #lab-viewport .eve-node-notes {
     vertical-align: middle;
 }
 
+.eve-studio-modal .eve-shared-tag {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: #e0f2fe;
+    border: 1px solid #bae6fd;
+    color: #0369a1;
+    font-size: 10.5px;
+    font-weight: 700;
+    vertical-align: middle;
+}
+
 .eve-studio-modal .eve-row-clear {
     background: transparent;
     border: 1px solid transparent;

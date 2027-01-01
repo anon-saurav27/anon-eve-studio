@@ -20,6 +20,7 @@
             showEmptyHints: true,
             skipLanAutoIp: true,
             lanAutoMode: 'private-lan',
+            lanPrivateBase: '192.168',
             fontSize: 12
         },
         links: {},
@@ -48,6 +49,10 @@
                 } else if (k === 'lanAutoMode') {
                     if (raw.style.lanAutoMode === 'private-lan' || raw.style.lanAutoMode === 'skip') {
                         plan.style.lanAutoMode = raw.style.lanAutoMode;
+                    }
+                } else if (k === 'lanPrivateBase') {
+                    if (raw.style.lanPrivateBase === '192.168' || raw.style.lanPrivateBase === '10' || raw.style.lanPrivateBase === '172.16') {
+                        plan.style.lanPrivateBase = raw.style.lanPrivateBase;
                     }
                 } else if (typeof raw.style[k] === 'boolean') {
                     plan.style[k] = raw.style[k];
@@ -324,10 +329,38 @@
         return intToIp((info.ipInt & mask) >>> 0) + '/' + newPrefix;
     }
 
+    function pruneIpPlan(plan, topology, nodes) {
+        var clean = normalizePlan(plan);
+        if (Array.isArray(topology) && topology.length > 0) {
+            var activeLinks = {};
+            topology.forEach(function (link) {
+                activeLinks[makeLinkKey(link)] = true;
+            });
+            var nextLinks = {};
+            Object.keys(clean.links || {}).forEach(function (k) {
+                if (activeLinks[k]) nextLinks[k] = clean.links[k];
+            });
+            clean.links = nextLinks;
+        }
+        if (nodes && typeof nodes === 'object' && Object.keys(nodes).length > 0) {
+            var nextNodes = {};
+            Object.keys(clean.nodes || {}).forEach(function (nid) {
+                if (Object.prototype.hasOwnProperty.call(nodes, nid)) {
+                    nextNodes[nid] = clean.nodes[nid];
+                }
+            });
+            clean.nodes = nextNodes;
+        }
+        return clean;
+    }
+
     // ---------------------------------------------------------------------
     // Device Role Classification (Router / L2 Switch / Host) & LAN Detection
     // ---------------------------------------------------------------------
-    function classifyNodeRole(node) {
+    function classifyNodeRole(node, nodeCfg) {
+        if (nodeCfg && (nodeCfg.role === 'router' || nodeCfg.role === 'switch' || nodeCfg.role === 'host')) {
+            return nodeCfg.role;
+        }
         if (!node || typeof node !== 'object') return 'router';
         var type = String(node.type || '').toLowerCase();
         var tpl = String(node.template || '').toLowerCase();
@@ -351,35 +384,61 @@
         return 'router';
     }
 
-    function isLanLink(link, nodes) {
+    function isLanLink(link, nodes, planNodes) {
         if (!link) return false;
         nodes = nodes || {};
+        planNodes = planNodes || {};
         var sIsNode = (link.source_type === 'node') || (String(link.source || '').indexOf('node') === 0);
         var dIsNode = (link.destination_type === 'node') || (String(link.destination || '').indexOf('node') === 0);
         if (!sIsNode || !dIsNode) return true;
 
         var sId = String(link.source || '').replace('node', '');
         var dId = String(link.destination || '').replace('node', '');
-        var sRole = classifyNodeRole(nodes[sId]);
-        var dRole = classifyNodeRole(nodes[dId]);
+        var sRole = classifyNodeRole(nodes[sId], planNodes[sId]);
+        var dRole = classifyNodeRole(nodes[dId], planNodes[dId]);
         return (sRole === 'switch' || sRole === 'host' || dRole === 'switch' || dRole === 'host');
     }
 
+    function formatLanSubnet(base, oct) {
+        if (base === '10') return '10.' + oct + '.0.0/24';
+        if (base === '172.16') return '172.16.' + oct + '.0/24';
+        return '192.168.' + oct + '.0/24';
+    }
+
+    function formatLanGateway(base, oct) {
+        if (base === '10') return '10.' + oct + '.0.1';
+        if (base === '172.16') return '172.16.' + oct + '.1';
+        return '192.168.' + oct + '.1';
+    }
+
+    function formatLanBaseLabel(base) {
+        if (base === '10') return '10.x.0.0/24';
+        if (base === '172.16') return '172.16.x.0/24';
+        return '192.168.x.0/24';
+    }
+
     // ---------------------------------------------------------------------
-    // Shared Private LAN (192.168.x.0/24) Broadcast-Domain Auto-IP Engine
+    // Shared Private LAN Broadcast-Domain Auto-IP Engine
     // One private /24 per L2 switch LAN: gateway .1 on router, host IPs on
     // PCs (with default gateway), blank on L2 switchports, single subnet pill.
     // ---------------------------------------------------------------------
-    function computeLanAssignments(topology, nodes, existingLinks) {
+    function computeLanAssignments(topology, nodes, existingLinks, options) {
         topology = topology || [];
         nodes = nodes || {};
         existingLinks = existingLinks || {};
+        options = options || {};
+        var base = (options.lanPrivateBase === '10' || options.lanPrivateBase === '172.16') ? options.lanPrivateBase : '192.168';
+        var planNodes = options.planNodes || {};
+
+        var usedOctetRe = (base === '10')
+            ? /^10\.(\d{1,3})\.0\./
+            : (base === '172.16' ? /^172\.16\.(\d{1,3})\./ : /^192\.168\.(\d{1,3})\./);
 
         var usedThirdOctets = {};
         Object.keys(existingLinks).forEach(function (k) {
             var sub = existingLinks[k] && existingLinks[k].subnet;
             if (!sub) return;
-            var m = String(sub).match(/^192\.168\.(\d{1,3})\./);
+            var m = String(sub).match(usedOctetRe);
             if (m) usedThirdOctets[parseInt(m[1], 10)] = true;
         });
 
@@ -414,7 +473,7 @@
         var switchAdj = {};
         var switchIds = {};
         Object.keys(nodes).forEach(function (nid) {
-            if (classifyNodeRole(nodes[nid]) === 'switch') {
+            if (classifyNodeRole(nodes[nid], planNodes[String(nid)]) === 'switch') {
                 switchIds[String(nid)] = true;
                 switchAdj[String(nid)] = [];
             }
@@ -438,7 +497,7 @@
         function assignDomain(swSet, routerLinks, hostLinks) {
             if (routerLinks.length === 0 && hostLinks.length === 0) return;
 
-            // Prefer first gateway router's number for 192.168.<R>.0/24
+            // Prefer first gateway router's number for the third/second octet
             var preferredOct = null;
             if (routerLinks.length > 0) {
                 var rNode = nodes[routerLinks[0].routerId];
@@ -446,8 +505,8 @@
                 if (rNum !== null && rNum >= 1 && rNum <= 254) preferredOct = rNum;
             }
             var oct = allocPrivateOctet(preferredOct);
-            var subnet = '192.168.' + oct + '.0/24';
-            var gatewayIp = routerLinks.length > 0 ? ('192.168.' + oct + '.1') : '';
+            var subnet = formatLanSubnet(base, oct);
+            var gatewayIp = routerLinks.length > 0 ? formatLanGateway(base, oct) : '';
             var usedHosts = {};
             var pillPlaced = false;
             lanCount++;
@@ -538,7 +597,7 @@
                 var swField = sIn ? 'a' : 'b';
                 var peerId = sIn ? dId : sId;
                 var peerField = sIn ? 'b' : 'a';
-                var peerRole = classifyNodeRole(nodes[peerId]);
+                var peerRole = classifyNodeRole(nodes[peerId], planNodes[peerId]);
                 if (peerRole === 'router') {
                     routerLinks.push({ key: key, routerId: peerId, routerField: peerField, switchField: swField });
                 } else if (peerRole === 'host') {
@@ -556,8 +615,8 @@
             if (!isNodeRef(link.source_type, link.source) || !isNodeRef(link.destination_type, link.destination)) return;
             var sId = nodeRefId(link.source);
             var dId = nodeRefId(link.destination);
-            var sRole = classifyNodeRole(nodes[sId]);
-            var dRole = classifyNodeRole(nodes[dId]);
+            var sRole = classifyNodeRole(nodes[sId], planNodes[sId]);
+            var dRole = classifyNodeRole(nodes[dId], planNodes[dId]);
             if ((sRole === 'router' && dRole === 'host') || (sRole === 'host' && dRole === 'router')) {
                 var rId = sRole === 'router' ? sId : dId;
                 var rField = sRole === 'router' ? 'a' : 'b';
@@ -568,8 +627,8 @@
                 var hNum = extractNodeNumber(nodes[hId] && nodes[hId].name);
                 var hostOct = (hNum !== null && hNum >= 2 && hNum <= 254) ? hNum : 10;
                 var entry = {
-                    subnet: '192.168.' + oct + '.0/24',
-                    gateway: '192.168.' + oct + '.1',
+                    subnet: formatLanSubnet(base, oct),
+                    gateway: formatLanGateway(base, oct),
                     hidePill: false
                 };
                 entry[rField] = '.1';
@@ -1037,8 +1096,58 @@
             if (x + w > maxX) maxX = x + w;
             if (y + h > maxY) maxY = y + h;
         }
+        function endpointCenter(ref) {
+            if (String(ref).indexOf('node') === 0) {
+                var nid = String(ref).slice(4);
+                if (nodes[nid]) return { x: nodes[nid].left + nodeSize / 2, y: nodes[nid].top + nodeSize / 2 };
+            } else if (String(ref).indexOf('network') === 0) {
+                var netid = String(ref).slice(7);
+                if (networks[netid]) return { x: networks[netid].left + 28, y: networks[netid].top + 28 };
+            }
+            return null;
+        }
+
+        // Precompute topology geometry, pills, interface badges, and note bounds
+        var items = [];
+        var segments = [];
+        topology.forEach(function (link) {
+            var p1 = endpointCenter(link.source);
+            var p2 = endpointCenter(link.destination);
+            if (!p1 || !p2) return;
+            var key = makeLinkKey(link);
+            items.push({ link: link, key: key, p1: p1, p2: p2 });
+            if (plan.links[key] && plan.links[key].subnet && !plan.links[key].hidePill && plan.style.showSubnets) {
+                segments.push({ key: key, p1: p1, p2: p2 });
+            }
+        });
+
+        var autoLocs = computeAutoPillLocations(segments, plan.links, fontSize);
+
         Object.keys(nodes).forEach(function (id) {
-            expand(nodes[id].left - 90, nodes[id].top - 40, nodeSize + 200, nodeSize + 95);
+            var n = nodes[id];
+            expand(n.left - 45, n.top - 40, nodeSize + 90, nodeSize + 90);
+            var nodeCfg = (plan.nodes && plan.nodes[String(id)]) || {};
+            var noteText = formatNodeLoopbacksText(nodeCfg);
+            if (plan.style.showNodeNotes && noteText) {
+                var cx = n.left + nodeSize / 2, cy = n.top + nodeSize / 2;
+                var pos = nodeCfg.notesPos || 'left';
+                var noteLines = noteText.split(/\r?\n/).map(function (ln) { return ln.trim(); });
+                var nOffX = (typeof nodeCfg.dx === 'number' && isFinite(nodeCfg.dx)) ? nodeCfg.dx : 0;
+                var nOffY = (typeof nodeCfg.dy === 'number' && isFinite(nodeCfg.dy)) ? nodeCfg.dy : 0;
+                var nx = (pos === 'right' ? 34 : (pos === 'left' ? -34 : 0)) + nOffX;
+                var step = Math.round(fontSize * 1.3);
+                var startY = (pos === 'top' ? (-28 - (noteLines.length - 1) * step) : (pos === 'bottom' ? 50 : (-((noteLines.length - 1) * step / 2)))) + nOffY;
+                var maxChars = 0;
+                noteLines.forEach(function (ln) { if (ln.length > maxChars) maxChars = ln.length; });
+                var textW = Math.max(24, maxChars * fontSize * 0.66 + 16);
+                var textTop = cy + startY - fontSize;
+                var textH = Math.max(fontSize + 8, (noteLines.length - 1) * step + fontSize + 10);
+                var textLeft;
+                if (pos === 'right') textLeft = cx + nx - 4;
+                else if (pos === 'left') textLeft = cx + nx - textW + 4;
+                else textLeft = cx + nx - textW / 2;
+                expand(textLeft, textTop, textW, textH);
+            }
         });
         Object.keys(networks).forEach(function (id) {
             var net = networks[id];
@@ -1049,6 +1158,51 @@
         shapes.forEach(function (s) {
             expand(s.left - 20, s.top - 20, s.width + 40, s.height + 40);
         });
+
+        items.forEach(function (item) {
+            var link = item.link, key = item.key, p1 = item.p1, p2 = item.p2;
+            var cfg = (plan.links && plan.links[key]) || null;
+
+            function prepareBadge(pos, txt) {
+                if (!txt) return null;
+                var bx = p1.x + (p2.x - p1.x) * pos;
+                var by = p1.y + (p2.y - p1.y) * pos;
+                var h = Math.round(fontSize * 1.65);
+                var bw = Math.max(34, txt.length * (fontSize * 0.62) + 12);
+                expand(bx - bw / 2, by - h / 2, bw, h);
+                return { x: bx, y: by, w: bw, h: h, txt: txt };
+            }
+
+            var sTxt = link.source_label || '';
+            var dTxt = link.destination_label || '';
+            if (cfg && cfg.subnet && plan.style.showHostIps) {
+                var aShort = (cfg.a && String(cfg.a).trim() !== '') ? shortIpLabel(resolveEndpointIp(cfg.subnet, cfg.a), cfg.a) : '';
+                var bShort = (cfg.b && String(cfg.b).trim() !== '') ? shortIpLabel(resolveEndpointIp(cfg.subnet, cfg.b), cfg.b) : '';
+                if (sTxt && aShort) sTxt += ' ' + aShort;
+                if (dTxt && bShort) dTxt += ' ' + bShort;
+            }
+            item.sBadge = prepareBadge(0.2, sTxt);
+            item.dBadge = dTxt ? prepareBadge(0.8, dTxt) : null;
+
+            if (cfg && cfg.subnet && !cfg.hidePill && plan.style.showSubnets) {
+                var loc = autoLocs[key] !== undefined ? autoLocs[key] : 0.5;
+                var offX = (typeof cfg.dx === 'number' && isFinite(cfg.dx)) ? cfg.dx : 0;
+                var offY = (typeof cfg.dy === 'number' && isFinite(cfg.dy)) ? cfg.dy : 0;
+                var mx = p1.x + (p2.x - p1.x) * loc + offX;
+                var my = p1.y + (p2.y - p1.y) * loc + offY;
+                var deg = plan.style.rotatePills ? normalizeAngleDeg(Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180 / Math.PI) : 0;
+                var ph = Math.round(fontSize * 1.8);
+                var pw = Math.max(66, cfg.subnet.length * (fontSize * 0.64) + 16);
+                var rad = deg * Math.PI / 180;
+                var cosA = Math.abs(Math.cos(rad));
+                var sinA = Math.abs(Math.sin(rad));
+                var halfW = (pw * cosA + ph * sinA) / 2;
+                var halfH = (pw * sinA + ph * cosA) / 2;
+                expand(mx - halfW, my - halfH, halfW * 2, halfH * 2);
+                item.pill = { x: mx, y: my, deg: deg, w: pw, h: ph, txt: cfg.subnet };
+            }
+        });
+
         if (!isFinite(minX)) { minX = 0; minY = 0; maxX = 800; maxY = 450; }
         var pad = 40;
         var vx = Math.floor(minX - pad), vy = Math.floor(minY - pad);
@@ -1083,72 +1237,26 @@
             }
         });
 
-        function endpointCenter(ref) {
-            if (String(ref).indexOf('node') === 0) {
-                var nid = String(ref).slice(4);
-                if (nodes[nid]) return { x: nodes[nid].left + nodeSize / 2, y: nodes[nid].top + nodeSize / 2 };
-            } else if (String(ref).indexOf('network') === 0) {
-                var netid = String(ref).slice(7);
-                if (networks[netid]) return { x: networks[netid].left + 28, y: networks[netid].top + 28 };
-            }
-            return null;
-        }
-
-        var items = [];
-        var segments = [];
-        topology.forEach(function (link) {
-            var p1 = endpointCenter(link.source);
-            var p2 = endpointCenter(link.destination);
-            if (!p1 || !p2) return;
-            var key = makeLinkKey(link);
-            svg.push('<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="' + (link.type === 'serial' ? '#eab308' : wireEth) + '" stroke-width="2.5"/>');
-            items.push({ link: link, key: key, p1: p1, p2: p2 });
-            if (plan.links[key] && plan.links[key].subnet && !plan.links[key].hidePill && plan.style.showSubnets) {
-                segments.push({ key: key, p1: p1, p2: p2 });
-            }
+        items.forEach(function (item) {
+            svg.push('<line x1="' + item.p1.x + '" y1="' + item.p1.y + '" x2="' + item.p2.x + '" y2="' + item.p2.y + '" stroke="' + (item.link.type === 'serial' ? '#eab308' : wireEth) + '" stroke-width="2.5"/>');
         });
 
-        var autoLocs = computeAutoPillLocations(segments, plan.links, fontSize);
-
         items.forEach(function (item) {
-            var link = item.link, key = item.key, p1 = item.p1, p2 = item.p2;
-            var cfg = (plan.links && plan.links[key]) || null;
-
-            function drawIfaceBadge(pos, txt) {
-                if (!txt) return;
-                var bx = p1.x + (p2.x - p1.x) * pos;
-                var by = p1.y + (p2.y - p1.y) * pos;
-                var h = Math.round(fontSize * 1.65);
-                var bw = Math.max(34, txt.length * (fontSize * 0.62) + 12);
-                svg.push('<g transform="translate(' + bx.toFixed(1) + ',' + by.toFixed(1) + ')">');
-                svg.push('<rect x="' + (-bw / 2).toFixed(1) + '" y="' + (-h / 2).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h + '" rx="4" fill="#16a34a" stroke="#15803d" stroke-width="1"/>');
-                svg.push('<text x="0" y="' + (fontSize * 0.35).toFixed(1) + '" text-anchor="middle" fill="#ffffff" font-size="' + fontSize + '" font-weight="700">' + escapeXml(txt) + '</text>');
+            function drawBadge(b) {
+                if (!b) return;
+                svg.push('<g transform="translate(' + b.x.toFixed(1) + ',' + b.y.toFixed(1) + ')">');
+                svg.push('<rect x="' + (-b.w / 2).toFixed(1) + '" y="' + (-b.h / 2).toFixed(1) + '" width="' + b.w.toFixed(1) + '" height="' + b.h + '" rx="4" fill="#16a34a" stroke="#15803d" stroke-width="1"/>');
+                svg.push('<text x="0" y="' + (fontSize * 0.35).toFixed(1) + '" text-anchor="middle" fill="#ffffff" font-size="' + fontSize + '" font-weight="700">' + escapeXml(b.txt) + '</text>');
                 svg.push('</g>');
             }
+            drawBadge(item.sBadge);
+            drawBadge(item.dBadge);
 
-            var sTxt = link.source_label || '';
-            var dTxt = link.destination_label || '';
-            if (cfg && cfg.subnet && plan.style.showHostIps) {
-                var aShort = (cfg.a && String(cfg.a).trim() !== '') ? shortIpLabel(resolveEndpointIp(cfg.subnet, cfg.a), cfg.a) : '';
-                var bShort = (cfg.b && String(cfg.b).trim() !== '') ? shortIpLabel(resolveEndpointIp(cfg.subnet, cfg.b), cfg.b) : '';
-                if (sTxt && aShort) sTxt += ' ' + aShort;
-                if (dTxt && bShort) dTxt += ' ' + bShort;
-            }
-            drawIfaceBadge(0.2, sTxt);
-            if (dTxt) drawIfaceBadge(0.8, dTxt);
-
-            if (cfg && cfg.subnet && !cfg.hidePill && plan.style.showSubnets) {
-                var loc = autoLocs[key] !== undefined ? autoLocs[key] : 0.5;
-                var offX = (typeof cfg.dx === 'number' && isFinite(cfg.dx)) ? cfg.dx : 0;
-                var offY = (typeof cfg.dy === 'number' && isFinite(cfg.dy)) ? cfg.dy : 0;
-                var mx = p1.x + (p2.x - p1.x) * loc + offX;
-                var my = p1.y + (p2.y - p1.y) * loc + offY;
-                var deg = plan.style.rotatePills ? normalizeAngleDeg(Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180 / Math.PI) : 0;
-                var ph = Math.round(fontSize * 1.8);
-                var pw = Math.max(66, cfg.subnet.length * (fontSize * 0.64) + 16);
-                svg.push('<g transform="translate(' + mx.toFixed(1) + ',' + my.toFixed(1) + ') rotate(' + deg.toFixed(1) + ')">');
-                svg.push('<rect x="' + (-pw / 2).toFixed(1) + '" y="' + (-ph / 2).toFixed(1) + '" width="' + pw.toFixed(1) + '" height="' + ph + '" rx="4" fill="' + pillBg + '" stroke="' + pillBorder + '" stroke-width="1.2"/>');
-                svg.push('<text x="0" y="' + (fontSize * 0.35).toFixed(1) + '" text-anchor="middle" fill="' + pillText + '" font-size="' + fontSize + '" font-weight="700">' + escapeXml(cfg.subnet) + '</text>');
+            if (item.pill) {
+                var p = item.pill;
+                svg.push('<g transform="translate(' + p.x.toFixed(1) + ',' + p.y.toFixed(1) + ') rotate(' + p.deg.toFixed(1) + ')">');
+                svg.push('<rect x="' + (-p.w / 2).toFixed(1) + '" y="' + (-p.h / 2).toFixed(1) + '" width="' + p.w.toFixed(1) + '" height="' + p.h + '" rx="4" fill="' + pillBg + '" stroke="' + pillBorder + '" stroke-width="1.2"/>');
+                svg.push('<text x="0" y="' + (fontSize * 0.35).toFixed(1) + '" text-anchor="middle" fill="' + pillText + '" font-size="' + fontSize + '" font-weight="700">' + escapeXml(p.txt) + '</text>');
                 svg.push('</g>');
             }
         });
@@ -1413,6 +1521,7 @@
         suggestRouterPairSubnet: suggestRouterPairSubnet,
         suggestSequentialSubnet: suggestSequentialSubnet,
         makeLinkKey: makeLinkKey,
+        pruneIpPlan: pruneIpPlan,
         classifyNodeRole: classifyNodeRole,
         isLanLink: isLanLink,
         computeLanAssignments: computeLanAssignments,
@@ -1527,7 +1636,9 @@
     function saveIpPlan(plan) {
         var labPath = getLabPath();
         if (!labPath) return $.Deferred().reject('No lab open');
-        state.plan = normalizePlan(plan);
+        state.plan = (state.nodes && Object.keys(state.nodes).length > 0)
+            ? pruneIpPlan(plan, state.topology, state.nodes)
+            : normalizePlan(plan);
         return $.ajax({
             cache: false,
             type: 'PUT',
@@ -1748,7 +1859,7 @@
             var c1 = getElementCenter($(conn.source));
             var c2 = getElementCenter($(conn.target));
             var cfg = (state.plan.links && state.plan.links[key]) || null;
-            var hideEmpty = skipLan && isLanLink(link, state.nodes);
+            var hideEmpty = skipLan && isLanLink(link, state.nodes, state.plan.nodes);
             var showPill = (cfg && cfg.subnet && !cfg.hidePill && state.plan.style.showSubnets) || ((!cfg || !cfg.subnet) && state.plan.style.showEmptyHints && editable && !hideEmpty);
             if (c1 && c2 && showPill) {
                 segments.push({ key: key, p1: c1, p2: c2 });
@@ -1763,7 +1874,7 @@
             var key = makeLinkKey(link);
             var cfg = (state.plan.links && state.plan.links[key]) || null;
             var loc = pillLocs[key] !== undefined ? pillLocs[key] : 0.5;
-            var hideEmpty = skipLan && isLanLink(link, state.nodes);
+            var hideEmpty = skipLan && isLanLink(link, state.nodes, state.plan.nodes);
 
             try { conn.removeOverlay('eveSubnetOverlay'); } catch (e) {}
 
@@ -1862,7 +1973,7 @@
                 seqIdx++;
                 return;
             }
-            if (isLanLink(row.link, state.nodes)) {
+            if (isLanLink(row.link, state.nodes, state.plan.nodes)) {
                 if (lanMode === 'skip') skipped++;
                 return;
             }
@@ -1875,10 +1986,14 @@
             seqIdx++;
         });
 
-        // 2. Shared Private LAN subnets (192.168.x.0/24 ONLY for LAN domains)
+        // 2. Shared Private LAN subnets (ONLY for LAN domains)
         var lanDomains = 0;
+        var lanBase = state.plan.style.lanPrivateBase || '192.168';
         if (lanMode === 'private-lan') {
-            var lanRes = computeLanAssignments(state.topology, state.nodes, state.plan.links);
+            var lanRes = computeLanAssignments(state.topology, state.nodes, state.plan.links, {
+                lanPrivateBase: lanBase,
+                planNodes: state.plan.nodes
+            });
             lanDomains = lanRes.lanCount;
             Object.keys(lanRes.assignments).forEach(function (key) {
                 if (state.plan.links && state.plan.links[key] && state.plan.links[key].subnet) return;
@@ -1896,7 +2011,7 @@
         saveIpPlan(state.plan).done(function () {
             var parts = [];
             if (rCount > 0) parts.push(rCount + ' transit link(s)');
-            if (lanAssigned > 0) parts.push(lanDomains + ' shared private LAN(s) (192.168.x.0/24)');
+            if (lanAssigned > 0) parts.push(lanDomains + ' shared private LAN(s) (' + formatLanBaseLabel(lanBase) + ')');
             if (skipped > 0) parts.push('skipped ' + skipped + ' LAN link(s)');
             notify('success', 'Auto-assigned ' + parts.join(' + ') + '.');
         }).fail(function (msg) {
@@ -2149,8 +2264,8 @@
                 var rVal = $right.val().trim();
                 var entry = { subnet: info.cidr };
                 if (!lVal && !rVal) {
-                    var lRole = ord.left.isNode ? classifyNodeRole(state.nodes[ord.left.id]) : 'router';
-                    var rRole = ord.right.isNode ? classifyNodeRole(state.nodes[ord.right.id]) : 'router';
+                    var lRole = ord.left.isNode ? classifyNodeRole(state.nodes[ord.left.id], state.plan.nodes && state.plan.nodes[ord.left.id]) : 'router';
+                    var rRole = ord.right.isNode ? classifyNodeRole(state.nodes[ord.right.id], state.plan.nodes && state.plan.nodes[ord.right.id]) : 'router';
                     entry[ord.left.field] = (lRole === 'switch') ? '' : ep.aShort;
                     entry[ord.right.field] = (rRole === 'switch') ? '' : ep.bShort;
                 } else {
@@ -2353,8 +2468,9 @@
             var cfg = (state.plan.links && state.plan.links[key]) || {};
             var leftIp = cfg[row.ord.left.field] || '';
             var rightIp = cfg[row.ord.right.field] || '';
-            var lanFlag = isLanLink(row.link, state.nodes);
+            var lanFlag = isLanLink(row.link, state.nodes, state.plan.nodes);
             var lanTag = lanFlag ? ' <span class="eve-lan-tag" title="Switch / Host / Cloud link">LAN</span>' : '';
+            var sharedTag = cfg.hidePill ? ' <span class="eve-shared-tag" title="Shares subnet pill with the LAN gateway link">shared</span>' : '';
             linksRows +=
                 '<tr data-link-key="' + escapeXml(key) + '"' +
                     ' data-is-lan="' + (lanFlag ? '1' : '0') + '"' +
@@ -2363,7 +2479,7 @@
                     ' data-left-name="' + escapeXml(row.ord.left.name) + '"' +
                     ' data-right-name="' + escapeXml(row.ord.right.name) + '">' +
                     '<td style="width:34px;text-align:center;"><input type="checkbox" class="eve-chk-row"/></td>' +
-                    '<td style="white-space:nowrap;"><strong>' + escapeXml(row.ord.left.name) + '</strong><span class="eve-badge">' + escapeXml(row.ord.left.iface || '-') + '</span>' + lanTag + '</td>' +
+                    '<td class="eve-cell-left" style="white-space:nowrap;"><strong>' + escapeXml(row.ord.left.name) + '</strong><span class="eve-badge">' + escapeXml(row.ord.left.iface || '-') + '</span>' + lanTag + sharedTag + '</td>' +
                     '<td><input type="text" class="form-control eve-mono eve-ip-left" value="' + escapeXml(leftIp) + '" placeholder=".1" style="width:88px;"/></td>' +
                     '<td><input type="text" class="form-control eve-mono eve-ip-subnet" value="' + escapeXml(cfg.subnet || '') + '" placeholder="13.1.1.0/24" style="width:162px;"/></td>' +
                     '<td style="white-space:nowrap;"><strong>' + escapeXml(row.ord.right.name) + '</strong><span class="eve-badge">' + escapeXml(row.ord.right.iface || '-') + '</span></td>' +
@@ -2384,7 +2500,8 @@
             draftNodes[nid] = {
                 loopbacks: getNodeLoopbacks(nCfg).slice(),
                 notesPos: nCfg.notesPos || 'left',
-                os: nCfg.os || guessNodeOs(state.nodes[nid])
+                os: nCfg.os || guessNodeOs(state.nodes[nid]),
+                role: (nCfg.role === 'router' || nCfg.role === 'switch' || nCfg.role === 'host') ? nCfg.role : 'auto'
             };
         });
 
@@ -2394,6 +2511,8 @@
 
         var st = state.plan.style;
         var fs = clampFontSize(st.fontSize);
+        var lanModeVal = st.lanAutoMode || 'private-lan';
+        var lanBaseVal = st.lanPrivateBase || '192.168';
 
         var $m = $(
             '<div class="modal fade eve-studio-modal eve-studio-ip-modal" tabindex="-1" role="dialog">' +
@@ -2421,15 +2540,15 @@
                         '</div>' +
 
                         '<div class="eve-tab-pane" id="eve-tab-nodes">' +
-                            '<p>Add loopback or LAN subnets to display next to each device and include in generated CLI configs.</p>' +
-                            '<div class="table-responsive"><table><thead><tr><th style="width:110px;">Device</th><th>Loopbacks / LAN Subnets</th><th style="width:118px;">Position</th><th style="width:165px;">OS</th></tr></thead><tbody class="eve-nodes-lb-body"></tbody></table></div>' +
+                            '<p>Add loopback or LAN subnets to display next to each device and include in generated CLI configs. Override a device role if Auto-IP misclassifies an L3 switch or Linux router.</p>' +
+                            '<div class="table-responsive"><table><thead><tr><th style="width:110px;">Device</th><th>Loopbacks / LAN Subnets</th><th style="width:130px;">Role</th><th style="width:112px;">Position</th><th style="width:160px;">OS</th></tr></thead><tbody class="eve-nodes-lb-body"></tbody></table></div>' +
                         '</div>' +
 
                         '<div class="eve-tab-pane" id="eve-tab-auto">' +
                             '<div class="eve-panel">' +
                                 '<h5>Auto-Assign Link Subnets</h5>' +
                                 '<div class="row">' +
-                                    '<div class="col-sm-4 form-group">' +
+                                    '<div class="col-sm-3 form-group">' +
                                         '<label>Transit Scheme (Router&ndash;Router)</label>' +
                                         '<select class="form-control eve-auto-scheme">' +
                                             '<option value="rpair">Router-Pair /24 (e.g. R1&ndash;R3 &rarr; 13.1.1.0/24)</option>' +
@@ -2437,14 +2556,22 @@
                                             '<option value="seq24">Sequential /24 (from Base CIDR)</option>' +
                                         '</select>' +
                                     '</div>' +
-                                    '<div class="col-sm-4 form-group">' +
+                                    '<div class="col-sm-3 form-group">' +
                                         '<label>LAN Networks (Switch / PC)</label>' +
                                         '<select class="form-control eve-st-lanmode">' +
-                                            '<option value="private-lan"' + ((st.lanAutoMode || 'private-lan') === 'private-lan' ? ' selected' : '') + '>Shared Private LAN (192.168.x.0/24)</option>' +
-                                            '<option value="skip"' + (st.lanAutoMode === 'skip' ? ' selected' : '') + '>Skip LAN / Switch Links</option>' +
+                                            '<option value="private-lan"' + (lanModeVal === 'private-lan' ? ' selected' : '') + '>Shared Private LAN</option>' +
+                                            '<option value="skip"' + (lanModeVal === 'skip' ? ' selected' : '') + '>Skip LAN / Switch Links</option>' +
                                         '</select>' +
                                     '</div>' +
-                                    '<div class="col-sm-4 form-group">' +
+                                    '<div class="col-sm-3 form-group">' +
+                                        '<label>Private LAN Prefix</label>' +
+                                        '<select class="form-control eve-mono eve-st-lanbase"' + (lanModeVal === 'skip' ? ' disabled' : '') + '>' +
+                                            '<option value="192.168"' + (lanBaseVal === '192.168' ? ' selected' : '') + '>192.168.x.0/24</option>' +
+                                            '<option value="10"' + (lanBaseVal === '10' ? ' selected' : '') + '>10.x.0.0/24</option>' +
+                                            '<option value="172.16"' + (lanBaseVal === '172.16' ? ' selected' : '') + '>172.16.x.0/24</option>' +
+                                        '</select>' +
+                                    '</div>' +
+                                    '<div class="col-sm-3 form-group">' +
                                         '<label>Base CIDR (for sequential)</label>' +
                                         '<input type="text" class="form-control eve-mono eve-auto-base" value="10.0.0.0/30"/>' +
                                     '</div>' +
@@ -2456,13 +2583,18 @@
                             '</div>' +
                             '<div class="eve-panel">' +
                                 '<h5>Label Display</h5>' +
-                                '<div style="margin-bottom:12px;">' +
-                                    '<label style="display:block;">IP &amp; Port Label Font Size</label>' +
-                                    '<div class="eve-font-controls">' +
-                                        '<button type="button" class="btn btn-default btn-sm eve-fs-dec">A&minus;</button>' +
-                                        '<input type="range" class="eve-fs-range" min="9" max="20" step="1" value="' + fs + '" style="width:160px;"/>' +
-                                        '<button type="button" class="btn btn-default btn-sm eve-fs-inc">A+</button>' +
-                                        '<span class="eve-mono eve-fs-val" style="min-width:38px;font-weight:700;">' + fs + 'px</span>' +
+                                '<div style="margin-bottom:12px;display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;">' +
+                                    '<div>' +
+                                        '<label style="display:block;">IP &amp; Port Label Font Size</label>' +
+                                        '<div class="eve-font-controls">' +
+                                            '<button type="button" class="btn btn-default btn-sm eve-fs-dec">A&minus;</button>' +
+                                            '<input type="range" class="eve-fs-range" min="9" max="20" step="1" value="' + fs + '" style="width:160px;"/>' +
+                                            '<button type="button" class="btn btn-default btn-sm eve-fs-inc">A+</button>' +
+                                            '<span class="eve-mono eve-fs-val" style="min-width:38px;font-weight:700;">' + fs + 'px</span>' +
+                                        '</div>' +
+                                    '</div>' +
+                                    '<div>' +
+                                        '<button type="button" class="btn btn-default btn-sm eve-reset-offsets" style="height:36px;">Reset Dragged Positions</button>' +
                                     '</div>' +
                                 '</div>' +
                                 '<div class="eve-toggle-grid">' +
@@ -2493,30 +2625,43 @@
             '</div>'
         );
 
+        function roleLabel(role) {
+            if (role === 'switch') return 'L2 Switch';
+            if (role === 'host') return 'Host';
+            return 'Router';
+        }
+
         function renderNodesLoopbacksTab() {
             var $tb = $m.find('.eve-nodes-lb-body').empty();
             nodeIds.forEach(function (nid) {
                 var n = state.nodes[nid];
                 var d = draftNodes[nid];
+                var autoRole = classifyNodeRole(n);
                 var $tr = $(
                     '<tr data-node-id="' + nid + '">' +
                         '<td><strong>' + escapeXml(n.name) + '</strong><br/><span style="font-size:11px;color:#6b7280;">' + escapeXml(n.template) + '</span></td>' +
                         '<td>' +
                             '<div class="eve-lb-chips"></div>' +
                             '<div class="eve-lb-addrow">' +
-                                '<input type="text" class="form-control eve-mono eve-row-lb-cidr" placeholder="e.g. 10.1.1.0/24" style="width:170px;height:30px;"/>' +
+                                '<input type="text" class="form-control eve-mono eve-row-lb-cidr" placeholder="e.g. 10.1.1.0/24" style="width:165px;height:30px;"/>' +
                                 '<button type="button" class="btn btn-default btn-sm eve-row-lb-add">+ Add</button>' +
                                 '<button type="button" class="btn btn-default btn-sm eve-row-lb-3x">3x /24</button>' +
                                 '<button type="button" class="btn btn-default btn-sm eve-row-lb-rid">/32 ID</button>' +
                             '</div>' +
                         '</td>' +
-                        '<td><select class="form-control eve-nd-pos" style="width:108px;">' +
+                        '<td><select class="form-control eve-nd-role" style="width:122px;">' +
+                            '<option value="auto"' + (d.role === 'auto' ? ' selected' : '') + '>Auto (' + roleLabel(autoRole) + ')</option>' +
+                            '<option value="router"' + (d.role === 'router' ? ' selected' : '') + '>Router</option>' +
+                            '<option value="switch"' + (d.role === 'switch' ? ' selected' : '') + '>L2 Switch</option>' +
+                            '<option value="host"' + (d.role === 'host' ? ' selected' : '') + '>Host / PC</option>' +
+                        '</select></td>' +
+                        '<td><select class="form-control eve-nd-pos" style="width:102px;">' +
                             '<option value="left"' + (d.notesPos === 'left' ? ' selected' : '') + '>Left</option>' +
                             '<option value="right"' + (d.notesPos === 'right' ? ' selected' : '') + '>Right</option>' +
                             '<option value="top"' + (d.notesPos === 'top' ? ' selected' : '') + '>Top</option>' +
                             '<option value="bottom"' + (d.notesPos === 'bottom' ? ' selected' : '') + '>Bottom</option>' +
                         '</select></td>' +
-                        '<td><select class="form-control eve-nd-os" style="width:155px;">' + buildOsOptions(d.os) + '</select></td>' +
+                        '<td><select class="form-control eve-nd-os" style="width:150px;">' + buildOsOptions(d.os) + '</select></td>' +
                     '</tr>'
                 );
 
@@ -2553,6 +2698,7 @@
                     });
                     renderNodesLoopbacksTab();
                 });
+                $tr.find('.eve-nd-role').on('change', function () { d.role = $(this).val(); });
                 $tr.find('.eve-nd-pos').on('change', function () { d.notesPos = $(this).val(); });
                 $tr.find('.eve-nd-os').on('change', function () { d.os = $(this).val(); });
                 $tb.append($tr);
@@ -2567,6 +2713,55 @@
         $m.find('.eve-fs-dec').on('click', function () { setModalFontSize(parseInt($m.find('.eve-fs-range').val(), 10) - 1); });
         $m.find('.eve-fs-inc').on('click', function () { setModalFontSize(parseInt($m.find('.eve-fs-range').val(), 10) + 1); });
         $m.find('.eve-fs-range').on('input change', function () { setModalFontSize($(this).val()); });
+        $m.find('.eve-st-lanmode').on('change', function () {
+            $m.find('.eve-st-lanbase').prop('disabled', $(this).val() === 'skip');
+        });
+        $m.find('.eve-reset-offsets').on('click', function () {
+            var resetCount = 0;
+            Object.keys(state.plan.links || {}).forEach(function (k) {
+                var entry = state.plan.links[k];
+                if (!entry) return;
+                var had = (typeof entry.dx === 'number') || (typeof entry.dy === 'number') || (typeof entry.pos === 'number');
+                delete entry.dx;
+                delete entry.dy;
+                delete entry.pos;
+                if (had) resetCount++;
+            });
+            Object.keys(state.plan.nodes || {}).forEach(function (nid) {
+                var entry = state.plan.nodes[nid];
+                if (!entry) return;
+                var had = (typeof entry.dx === 'number') || (typeof entry.dy === 'number');
+                delete entry.dx;
+                delete entry.dy;
+                if (had) resetCount++;
+            });
+            applyOverlays();
+            notify('info', resetCount > 0
+                ? ('Reset ' + resetCount + ' moved label position(s). Click Save All Changes to persist.')
+                : 'No moved labels to reset.');
+        });
+
+        function buildDraftPlanNodesMap() {
+            var map = {};
+            nodeIds.forEach(function (nid) {
+                if (draftNodes[nid] && draftNodes[nid].role && draftNodes[nid].role !== 'auto') {
+                    map[String(nid)] = { role: draftNodes[nid].role };
+                }
+            });
+            return map;
+        }
+
+        function updateRowBadges($tr, isLan, isShared) {
+            $tr.attr('data-is-lan', isLan ? '1' : '0');
+            var $cell = $tr.find('.eve-cell-left');
+            $cell.find('.eve-lan-tag, .eve-shared-tag').remove();
+            if (isLan) {
+                $cell.append(' <span class="eve-lan-tag" title="Switch / Host / Cloud link">LAN</span>');
+            }
+            if (isShared) {
+                $cell.append(' <span class="eve-shared-tag" title="Shares subnet pill with the LAN gateway link">shared</span>');
+            }
+        }
 
         function collectDraftPlan() {
             var draft = cloneObj(state.plan);
@@ -2606,6 +2801,7 @@
                     notesPos: d.notesPos,
                     os: d.os
                 };
+                if (d.role && d.role !== 'auto') nodeObj.role = d.role;
                 if (d.notesPos === (oldNode.notesPos || 'left')) {
                     if (typeof oldNode.dx === 'number' && isFinite(oldNode.dx)) nodeObj.dx = oldNode.dx;
                     if (typeof oldNode.dy === 'number' && isFinite(oldNode.dy)) nodeObj.dy = oldNode.dy;
@@ -2620,6 +2816,7 @@
                 showNodeNotes: $m.find('.eve-st-notes').is(':checked'),
                 showEmptyHints: $m.find('.eve-st-hints').is(':checked'),
                 lanAutoMode: $m.find('.eve-st-lanmode').val() || 'private-lan',
+                lanPrivateBase: $m.find('.eve-st-lanbase').val() || '192.168',
                 skipLanAutoIp: ($m.find('.eve-st-lanmode').val() === 'skip'),
                 fontSize: clampFontSize($m.find('.eve-fs-range').val())
             };
@@ -2701,6 +2898,11 @@
             var base = $m.find('.eve-auto-base').val().trim();
             var overwrite = $m.find('.eve-auto-overwrite').is(':checked');
             var lanMode = $m.find('.eve-st-lanmode').val() || 'private-lan';
+            var lanBase = $m.find('.eve-st-lanbase').val() || '192.168';
+            var draftPlanNodes = buildDraftPlanNodesMap();
+            var linkByKey = {};
+            state.topology.forEach(function (lnk) { linkByKey[makeLinkKey(lnk)] = lnk; });
+
             var seqIdx = 0;
             var filled = 0;
             var skipped = 0;
@@ -2715,7 +2917,10 @@
             }
 
             var lanRes = (lanMode === 'private-lan')
-                ? computeLanAssignments(state.topology, state.nodes, existingDraftLinks)
+                ? computeLanAssignments(state.topology, state.nodes, existingDraftLinks, {
+                    lanPrivateBase: lanBase,
+                    planNodes: draftPlanNodes
+                })
                 : { assignments: {}, lanCount: 0 };
             var lanFilled = 0;
 
@@ -2725,9 +2930,13 @@
                 var lf = $tr.attr('data-left-field');
                 var rf = $tr.attr('data-right-field');
                 var $sub = $tr.find('.eve-ip-subnet');
+                var isLan = linkByKey[key] ? isLanLink(linkByKey[key], state.nodes, draftPlanNodes) : ($tr.attr('data-is-lan') === '1');
+                var curShared = !!(state.plan.links[key] && state.plan.links[key].hidePill);
+                updateRowBadges($tr, isLan, curShared);
+
                 if ($sub.val().trim() && !overwrite) { seqIdx++; return; }
 
-                if ($tr.attr('data-is-lan') === '1') {
+                if (isLan) {
                     if (lanMode === 'private-lan' && lanRes.assignments[key]) {
                         var le = lanRes.assignments[key];
                         $sub.val(le.subnet);
@@ -2737,6 +2946,7 @@
                         state.plan.links[key].hidePill = !!le.hidePill;
                         if (le.gateway) state.plan.links[key].gateway = le.gateway;
                         else delete state.plan.links[key].gateway;
+                        updateRowBadges($tr, true, !!le.hidePill);
                         lanFilled++;
                     } else {
                         skipped++;
@@ -2759,13 +2969,14 @@
                     delete state.plan.links[key].hidePill;
                     delete state.plan.links[key].gateway;
                 }
+                updateRowBadges($tr, false, false);
                 seqIdx++;
                 filled++;
             });
             $m.find('.eve-tabs button[data-tab="eve-tab-links"]').click();
             var parts = [];
             if (filled > 0) parts.push(filled + ' transit link(s)');
-            if (lanFilled > 0) parts.push(lanRes.lanCount + ' private LAN(s) (192.168.x.0/24)');
+            if (lanFilled > 0) parts.push(lanRes.lanCount + ' private LAN(s) (' + formatLanBaseLabel(lanBase) + ')');
             if (skipped > 0) parts.push('skipped ' + skipped + ' LAN link(s)');
             notify('info', 'Auto-filled ' + (parts.length ? parts.join(' + ') : '0 links') + '. Click Save All Changes to apply.');
         });
