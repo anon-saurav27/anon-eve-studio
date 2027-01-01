@@ -1,5 +1,10 @@
 # anon-eve-studio
 
+![Release](https://img.shields.io/github/v/release/anon-saurav27/anon-eve-studio?style=flat-square&color=0284c7)
+![License](https://img.shields.io/github/license/anon-saurav27/anon-eve-studio?style=flat-square&color=16a34a)
+![EVE-NG](https://img.shields.io/badge/EVE--NG_Community-6.2.0--4-334155?style=flat-square)
+![Stars](https://img.shields.io/github/stars/anon-saurav27/anon-eve-studio?style=flat-square&color=eab308)
+
 Make **EVE-NG Community Edition** easier and faster to use — **plug cables while routers are ON**, add clean **IP & subnet labels right on your diagram**, **copy ready-to-paste router IP configs**, and **share your labs to GitHub or your website in one click**.
 
 No router images are modified. Everything is backed up automatically. You can uninstall and go back to stock EVE-NG in 5 seconds.
@@ -69,6 +74,9 @@ Watch the smooth HD walkthrough video: **[docs/demo.mp4](docs/demo.mp4)**
 
 ### Ready-to-Paste Multi-Vendor CLI Config Generator
 ![CLI Config Generator Tab](docs/ip-planner-cli.png)
+
+### VPCS & Linux Host Config (Automatic Shared LAN IP + Default Gateway)
+![VPCS Default Gateway CLI Config](docs/ip-planner-cli-vpcs.png)
 
 ### One-Click GitHub & Website Publisher (Live Vector SVG Preview)
 ![Publish Lab to GitHub and Website Modal](docs/publish-modal.png)
