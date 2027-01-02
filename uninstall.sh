@@ -26,6 +26,7 @@ echo "Restoring original /opt/unetlab files from $BACKUP ..."
 tar -xzf "$BACKUP" -C /opt/unetlab/
 
 echo "Removing anon-eve-studio added files ..."
+rm -f /opt/unetlab/html/studio_api.php
 rm -f /opt/unetlab/html/includes/api_studio.php
 rm -f /opt/unetlab/html/themes/default/js/eve-studio.js
 rm -f /opt/unetlab/html/themes/default/css/eve-studio.css

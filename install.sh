@@ -71,7 +71,6 @@ mkdir -p "$STAGE"
 
 TARGET_FILES=(
     "html/includes/__lab.php"
-    "html/api.php"
     "html/includes/cli.php"
     "wrappers/unl_wrapper"
     "html/includes/api_nodes.php"
@@ -85,7 +84,7 @@ echo "Staging clean target files ..."
 BACKUP_EXTRACT_DIR=""
 if [[ -f "$BACKUP" ]]; then
     BACKUP_EXTRACT_DIR="$(mktemp -d /tmp/anon-eve-bak.XXXXXX)"
-    tar -xzf "$BACKUP" -C "$BACKUP_EXTRACT_DIR" "${TARGET_FILES[@]}" 2>/dev/null || true
+    tar -xzf "$BACKUP" -C "$BACKUP_EXTRACT_DIR" "${TARGET_FILES[@]}" "html/api.php" 2>/dev/null || true
 fi
 for rel in "${TARGET_FILES[@]}"; do
     mkdir -p "$STAGE/$(dirname "$rel")"
@@ -95,6 +94,11 @@ for rel in "${TARGET_FILES[@]}"; do
         cp -a "/opt/unetlab/$rel" "$STAGE/$rel"
     fi
 done
+if [[ -n "$BACKUP_EXTRACT_DIR" && -f "$BACKUP_EXTRACT_DIR/html/api.php" ]]; then
+    echo "Restoring untouched stock html/api.php (required for QEMU nodes) ..."
+    mkdir -p "$STAGE/html"
+    cp -a "$BACKUP_EXTRACT_DIR/html/api.php" "$STAGE/html/api.php"
+fi
 if [[ -n "$BACKUP_EXTRACT_DIR" ]]; then
     rm -rf "$BACKUP_EXTRACT_DIR"
 fi

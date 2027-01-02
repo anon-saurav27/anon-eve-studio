@@ -1620,11 +1620,15 @@
         });
     }
 
+    function studioApiUrl(action, labPath) {
+        return '/studio_api.php?action=' + encodeURIComponent(action) + '&lab=' + encodeURIComponent(labPath || '');
+    }
+
     function fetchIpPlan(labPath) {
         return $.ajax({
             cache: false,
             type: 'GET',
-            url: encodeURI('/api/labs' + labPath + '/ipplan'),
+            url: studioApiUrl('ipplan', labPath),
             dataType: 'json'
         }).then(function (resp) {
             return (resp && resp.status === 'success') ? normalizePlan(resp.data) : normalizePlan(null);
@@ -1642,7 +1646,7 @@
         return $.ajax({
             cache: false,
             type: 'PUT',
-            url: encodeURI('/api/labs' + labPath + '/ipplan'),
+            url: studioApiUrl('ipplan', labPath),
             dataType: 'json',
             contentType: 'application/json',
             data: JSON.stringify(state.plan)
@@ -1660,7 +1664,7 @@
         return $.ajax({
             cache: false,
             type: 'GET',
-            url: encodeURI('/api/labs' + labPath + '/publish-data'),
+            url: studioApiUrl('publish-data', labPath),
             dataType: 'json'
         }).then(function (resp) {
             return (resp && resp.status === 'success')
@@ -2541,7 +2545,7 @@
 
                         '<div class="eve-tab-pane" id="eve-tab-nodes">' +
                             '<p>Add loopback or LAN subnets to display next to each device and include in generated CLI configs. Override a device role if Auto-IP misclassifies an L3 switch or Linux router.</p>' +
-                            '<div class="table-responsive"><table><thead><tr><th style="width:110px;">Device</th><th>Loopbacks / LAN Subnets</th><th style="width:130px;">Role</th><th style="width:112px;">Position</th><th style="width:160px;">OS</th></tr></thead><tbody class="eve-nodes-lb-body"></tbody></table></div>' +
+                            '<div class="table-responsive"><table><thead><tr><th style="width:110px;">Device</th><th>Loopbacks / LAN Subnets</th><th style="width:154px;">Role</th><th style="width:112px;">Position</th><th style="width:160px;">OS</th></tr></thead><tbody class="eve-nodes-lb-body"></tbody></table></div>' +
                         '</div>' +
 
                         '<div class="eve-tab-pane" id="eve-tab-auto">' +
@@ -2649,7 +2653,7 @@
                                 '<button type="button" class="btn btn-default btn-sm eve-row-lb-rid">/32 ID</button>' +
                             '</div>' +
                         '</td>' +
-                        '<td><select class="form-control eve-nd-role" style="width:122px;">' +
+                        '<td><select class="form-control eve-nd-role" style="width:146px;">' +
                             '<option value="auto"' + (d.role === 'auto' ? ' selected' : '') + '>Auto (' + roleLabel(autoRole) + ')</option>' +
                             '<option value="router"' + (d.role === 'router' ? ' selected' : '') + '>Router</option>' +
                             '<option value="switch"' + (d.role === 'switch' ? ' selected' : '') + '>L2 Switch</option>' +
@@ -3201,7 +3205,7 @@
             $.ajax({
                 cache: false,
                 type: 'POST',
-                url: encodeURI('/api/labs' + getLabPath() + '/publish-bundle'),
+                url: studioApiUrl('publish-bundle', getLabPath()),
                 contentType: 'application/json',
                 dataType: 'json',
                 data: JSON.stringify({
